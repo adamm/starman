@@ -32,6 +32,7 @@
 #include "music.h"
 #include "patterns_gol.h"
 #include "random.h"
+#include "tetris.h"
 #include "text.h"
 
 #include "patterns.h"
