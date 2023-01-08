@@ -51,7 +51,13 @@ void display_update_leds(display_t* display) {
                 else if (display->background[y][x] > 0) {
                     display_out[LED_LUT[y][x]-1] = display->background[y][x] * 256;
                 }
-                if (display->overlay[y][x] > 0) {
+                // A display overlay value of 0 is transparent, and allows the
+                // background to show however if the overlay is 1, treat it as 0
+                // and override the background
+                if (display->overlay[y][x] == 1) {
+                    display_out[LED_LUT[y][x]-1] = 0;
+                }
+                else if (display->overlay[y][x] > 1) {
                     display_out[LED_LUT[y][x]-1] = display->overlay[y][x] * 256;
                 }
             }

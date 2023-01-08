@@ -72,5 +72,6 @@ void patterns_rotozoom(void);
 void patterns_sword(void);
 void patterns_tunnel(void);
 void patterns_water(void);
+void* patterns_get_display(void);
 
 #endif

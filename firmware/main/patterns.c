@@ -1594,3 +1594,8 @@ static const pattern_t water = { "WATER", NULL, water_frame, water_level };
 void patterns_water(void) {
     patterns_begin(&water);
 }
+
+
+void* patterns_get_display(void) {
+    return &display;
+}
