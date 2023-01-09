@@ -176,10 +176,9 @@ const theme_t theme_loz[] = {
 };
 
 const theme_t theme_tet[] = {
-    { STAGE_level_1,  tet_intro,        patterns_ribbon },
-    { STAGE_level_2,  tet_theme_a,      patterns_bars },
-    { STAGE_level_3,  tet_theme_b,      patterns_comets },
-    { STAGE_level_4,  tet_theme_c,      patterns_fire },
+    { STAGE_level_1,  tet_theme_a,      patterns_ribbon },
+    { STAGE_level_2,  tet_theme_b,      patterns_bars },
+    { STAGE_level_3,  tet_theme_c,      patterns_comets },
     { STAGE_gameover, tet_game_over,    patterns_embers },
 };
 
@@ -204,7 +203,7 @@ static const themes_t themes[] = {
     { "SM64", theme_sm64, 15, game_smb_start, game_smb_step_sequence },
     { "SMBW", theme_smbw, 15, game_smb_start, game_smb_step_sequence },
     { "LOZ",  theme_loz,  12, game_loz_start, game_loz_step_sequence },
-    { "TET",  theme_tet,   5, game_tet_start, game_tet_step_sequence },
+    { "TET",  theme_tet,   4, game_tet_start, game_tet_step_sequence },
 };
 
 #define TOTAL_THEMES_AVAILABLE 8
