@@ -69,8 +69,6 @@ uint8_t game_get_playing_state() {
 
 
 bool game_smb_step_sequence(uint32_t time) {
-    patterns_step_sequence();
-
     // Stop the current track if the random time has passed to get a star, 1up, warning, or die
     if (player_gets_star && player_gets_star < time) {
         ESP_LOGW(TAG, "Pause level: Player got the star");
@@ -311,13 +309,13 @@ void game_smb_start(void) {
         ESP_LOGI(TAG, "Playing STAGE_gameover");
         active_theme[STAGE_gameover].pattern();
         music_playscore(active_theme[STAGE_gameover].score);
-        patterns_gameover_stop();
 
         level = 1;
         lives = GAME_START_LIVES;
     }
 
     music_amp_mute();
+    patterns_stop();
 
     ESP_LOGI(TAG, "Done!");
     playing = false;
@@ -327,8 +325,6 @@ void game_smb_start(void) {
 
 
 bool game_loz_step_sequence(uint32_t time) {
-    patterns_step_sequence();
-
     // Stop the current track if the random time has passed to find a secret, finish, or die
     if (player_dies && player_dies < time) {
         ESP_LOGW(TAG, "Pause level: Player died");
@@ -509,13 +505,13 @@ void game_loz_start(void) {
 
         gameover->pattern();
         music_playscore(gameover->score);
-        patterns_gameover_stop();
 
         level = 1;
         lives = GAME_START_LIVES;
     }
 
     music_amp_mute();
+    patterns_stop();
 
     ESP_LOGI(TAG, "Done!");
     playing = false;

@@ -22,6 +22,7 @@
 #include <freertos/task.h>
 
 #include "adc.h"
+#include "anim.h"
 #include "buttons.h"
 #include "config.h"
 #include "display.h"
@@ -97,6 +98,8 @@ void app_main(void) {
     ext_init();
     buttons_init();
     display_init();
+    anim_init();
+    patterns_init();
     music_init();
     random_init();
 

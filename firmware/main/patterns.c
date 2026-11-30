@@ -15,660 +15,979 @@
 */
 
 #include <esp_log.h>
-#include <esp_random.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <math.h>
+#include <stdbool.h>
 #include <string.h>
 
+#include "anim.h"
 #include "config.h"
-#include "draw.h"
 #include "display.h"
 #include "gol.h"
-#include "patterns.h"
+#include "music.h"
 #include "patterns_gol.h"
 #include "text.h"
 
+#include "patterns.h"
+
 static const char *TAG = "starman-patterns";
 
-static TaskHandle_t text_task;
-static void (*callback_func)(void) = NULL;
-static display_t display;
+// How this works:
+//
+// The task playing the music sends an event for each group of notes (see music.h).  A separate
+// task draws the current pattern at a steady rate, so that motion is always smooth regardless
+// of how the score is written.  Notes influence the motion; they don't step through it.
+//
+// A pattern is a function that returns how bright an LED should look.  Anything that's the same
+// for every LED should be calculated once per frame instead, in the pattern's frame function.
 
-// The star border is a special pattern that allows targeting the pixels along the PCB perimeter
-// Format is { y, x, intensity }, the latter of which is dynamically set/rotated when used.
-static uint8_t star_border[][3] = {
-    { 1, 7, 0 }, { 1, 8, 0 }, { 2, 9, 0 }, { 3, 9, 0 }, { 4, 10, 0 }, { 5, 11, 0 }, { 5, 12, 0 }, { 5, 13, 0 },
-    { 5, 14, 0 }, { 5, 15, 0 }, { 6, 15, 0 }, { 7, 14, 0 }, { 8, 13, 0 }, { 9, 12, 0 }, { 10, 13, 0 }, { 11, 13, 0 },
-    { 12, 14, 0 }, { 13, 14, 0 }, { 14, 15, 0 }, { 15, 15, 0 }, { 15, 14, 0 }, { 15, 13, 0 }, { 14, 12, 0 },
-    { 14, 11, 0 }, { 13, 10, 0 }, { 13, 9, 0 }, { 12, 8, 0 }, { 12, 7, 0 }, { 13, 6, 0 }, { 13, 5, 0 }, { 14, 4, 0 },
-    { 14, 3, 0 }, { 15, 2, 0 }, { 15, 1, 0 }, { 15, 0, 0 }, { 14, 0, 0 }, { 13, 1, 0 }, { 12, 1, 0 }, { 11, 2, 0 },
-    { 10, 2, 0 }, { 9, 3, 0 }, { 8, 2, 0 }, { 7, 1, 0 }, { 6, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 5, 2, 0 },
-    { 5, 3, 0 }, { 5, 4, 0 }, { 4, 5, 0 }, { 3, 6, 0 }, { 2, 6, 0 }
+#define PATTERNS_RATE_MS      30
+#define PATTERNS_MAX_FRAME_MS 100 // Don't jump ahead further than this after a late frame
+#define PATTERNS_PRIORITY     4   // Must be lower than the tasks that play music
+#define PATTERNS_MAX_EVENTS   16
+#define PATTERNS_MAX_NOTES    24
+
+#define PI 3.14159265f
+
+// Where an LED is.  Calculated once, as there are many and it's slow.
+typedef struct {
+    uint8_t x;
+    uint8_t y;
+    float dx;       // Distance from the centre of the star
+    float dy;
+    float radius;
+    float angle;    // Clockwise from the right
+    float outline;  // 0 at the centre of the star and 1 along its outline, so it's star-shaped
+    float unit_x;   // Direction from the centre of the star
+    float unit_y;
+    float cos5;     // For five-fold symmetry, beginning from the top point of the star
+    float sin5;
+    int8_t border;  // Position along the PCB perimeter, or -1 when it's not on the perimeter
+} led_t;
+
+// A note that was played recently
+typedef struct {
+    int64_t time_us;
+    float age;      // Seconds since it was played
+    float pitch;    // 0 (lowest in the song) to 1 (highest)
+    uint32_t id;
+    bool melody;
+    bool bass;
+    float a, b, c, d; // For patterns to keep what they calculate each frame
+} note_t;
+
+// What the music is doing right now
+typedef struct {
+    music_song_t song;
+    int64_t song_time_us;
+    note_t notes[PATTERNS_MAX_NOTES]; // Most recent first
+    uint8_t total_notes;
+    uint32_t note_count;
+    uint32_t chord_count;
+    float hit;          // Jumps when notes are played and fades quickly; 0 to 1
+    float bass;         // The same for bass notes
+    float melody;       // Pitch of the melody; 0 to 1
+    float melody_smooth;
+    float drive;        // Always advances, but surges with each note.  Use this for motion.
+    float progress;     // Through the song; 0 to 1
+    float seconds;      // Since the pattern began
+} state_t;
+
+typedef struct {
+    const char* name;
+    void (*begin)(void);
+    void (*frame)(void);
+    float (*level)(const led_t* led);
+} pattern_t;
+
+static const uint8_t star_border[][2] = {
+    { 1, 7 }, { 1, 8 }, { 2, 9 }, { 3, 9 }, { 4, 10 }, { 5, 11 }, { 5, 12 }, { 5, 13 }, { 5, 14 }, { 5, 15 },
+    { 6, 15 }, { 7, 14 }, { 8, 13 }, { 9, 12 }, { 10, 13 }, { 11, 13 }, { 12, 14 }, { 13, 14 }, { 14, 15 }, { 15, 15 },
+    { 15, 14 }, { 15, 13 }, { 14, 12 }, { 14, 11 }, { 13, 10 }, { 13, 9 }, { 12, 8 }, { 12, 7 }, { 13, 6 }, { 13, 5 },
+    { 14, 4 }, { 14, 3 }, { 15, 2 }, { 15, 1 }, { 15, 0 }, { 14, 0 }, { 13, 1 }, { 12, 1 }, { 11, 2 }, { 10, 2 },
+    { 9, 3 }, { 8, 2 }, { 7, 1 }, { 6, 0 }, { 5, 0 }, { 5, 1 }, { 5, 2 }, { 5, 3 }, { 5, 4 }, { 4, 5 },
+    { 3, 6 }, { 2, 6 },
 };
 
-static void patterns_castle_step();
-static void patterns_checkered_step();
-static void patterns_curtains_step();
-static void patterns_diamonds_step();
-static void patterns_fireworks_step();
-static void patterns_flash_step();
-static void patterns_gameover_step();
-static void patterns_gameover_text_step();
-static void patterns_gol_step();
-static void patterns_lines_step();
-static void patterns_question_step();
-static void patterns_radar_step();
-static void patterns_random_step();
-static void patterns_sand_step();
-static void patterns_siren_step();
-static void patterns_spiral_step();
-static void patterns_sweep_step();
-static void patterns_swipe_step();
-static void patterns_swoosh_step();
-static void patterns_starman_step();
-static void patterns_swoop_step();
-static void patterns_thump_step();
-static void patterns_waves_step();
+// The points and inner corners of the star, clockwise from the top
+#define STAR_CENTRE_X 7.5f
+#define STAR_CENTRE_Y 8.0f
+#define STAR_CORNERS 10
+static const float star_corners[STAR_CORNERS][2] = {
+    { 7.5f, 0.6f },   { 10.1f, 5.0f },  { 15.4f, 5.2f }, { 12.2f, 9.0f }, { 15.2f, 15.4f },
+    { 7.5f, 12.3f },  { -0.2f, 15.4f }, { 2.8f, 9.0f },  { -0.4f, 5.2f }, { 4.9f, 5.0f },
+};
+
+static const uint8_t question[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH] = {
+    { 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,   0 },
+    { 0, 255,  10, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,  10, 255,   0 },
+    { 0, 255, 255, 255, 255, 128, 128, 128, 128, 128, 255, 255, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 128, 128,  10,  10,  10, 128, 128, 255, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 128, 128,  10, 255, 255, 128, 128,  10, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 128, 128,  10, 255, 255, 128, 128,  10, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 255,  10,  10, 255, 128, 128, 128,  10, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 128, 128,  10,  10,  10, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 128, 128,  10, 255, 255, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 255,  10,  10, 255, 255, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 128, 128, 255, 255, 255, 255, 255, 255,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 128, 128,  10, 255, 255, 255, 255, 255,   0 },
+    { 0, 255,  10, 255, 255, 255, 255, 255,  10,  10, 255, 255, 255, 255,  10,   0 },
+    { 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,   0 },
+    { 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0 },
+};
+
+static led_t leds[DISPLAY_LIGHTS_TOTAL];
+static uint16_t frame[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
+static display_t display;
+static state_t state;
+
+// Guards everything above, and the current pattern
+static SemaphoreHandle_t patterns_lock = NULL;
+static const pattern_t* pattern = NULL;
+static QueueHandle_t event_queue = NULL;
+static TaskHandle_t patterns_task = NULL;
 
 
-static void invert_background() {
+static float star_outline(float dx, float dy) {
+    // Find which wedge of the star that the LED is in, and how far out it is from the centre.
+    for (uint8_t i = 0; i < STAR_CORNERS; i++) {
+        const float* a = star_corners[i];
+        const float* b = star_corners[(i + 1) % STAR_CORNERS];
+        float ax = a[0] - STAR_CENTRE_X, ay = a[1] - STAR_CENTRE_Y;
+        float bx = b[0] - STAR_CENTRE_X, by = b[1] - STAR_CENTRE_Y;
+        float area = ax * by - ay * bx;
+        float u = (dx * by - dy * bx) / area;
+        float v = (ax * dy - ay * dx) / area;
+
+        if (u >= -0.00001f && v >= -0.00001f)
+            return u + v;
+    }
+    return 0;
+}
+
+
+static void leds_init(void) {
+    uint8_t total = 0;
+
     for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
         for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
-            // In order to avoid overly flickering the screen during invert,
-            // subtract 51 (which is 1/4 of 255 max value) from each pixel. The
-            // end result is inverting the screen but not as quickly
-            display.background[y][x] = 51 - display.background[y][x];
-        }
-    }
-}
+            if (LED_LUT[y][x] == 0 || total >= DISPLAY_LIGHTS_TOTAL)
+                continue;
 
+            led_t* led = &leds[total++];
+            led->x = x;
+            led->y = y;
+            led->dx = x - STAR_CENTRE_X;
+            led->dy = y - STAR_CENTRE_Y;
+            led->radius = hypotf(led->dx, led->dy);
+            led->angle = atan2f(led->dy, led->dx);
+            led->outline = star_outline(led->dx, led->dy);
+            led->unit_x = led->dx / (led->radius + 0.01f);
+            led->unit_y = led->dy / (led->radius + 0.01f);
+            led->cos5 = cosf(5.0f * (led->angle + PI / 2.0f));
+            led->sin5 = sinf(5.0f * (led->angle + PI / 2.0f));
 
-static void scroll_background(int8_t rows, int8_t cols, bool copy, uint8_t fill) {
-    if (rows > 0) {
-        uint8_t temp[DISPLAY_LIGHTS_WIDTH] = {0};
-        memcpy(temp, display.background[0], DISPLAY_LIGHTS_WIDTH);
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT - 1; y++) {
-            memcpy(display.background[y], display.background[y + 1], DISPLAY_LIGHTS_WIDTH);
-        }
-        if (!copy)
-            memset(temp, fill, DISPLAY_LIGHTS_WIDTH);
-        memcpy(display.background[DISPLAY_LIGHTS_HEIGHT - 1], temp, DISPLAY_LIGHTS_WIDTH);
-    }
-    else if (rows < 0) {
-        uint8_t temp[DISPLAY_LIGHTS_WIDTH] = {0};
-        memcpy(temp, display.background[DISPLAY_LIGHTS_HEIGHT-1], DISPLAY_LIGHTS_WIDTH);
-        for (uint8_t y = DISPLAY_LIGHTS_HEIGHT - 1; y > 0; y--) {
-            memcpy(display.background[y], display.background[y - 1], DISPLAY_LIGHTS_WIDTH);
-        }
-        if (!copy)
-            memset(temp, fill, DISPLAY_LIGHTS_WIDTH);
-        memcpy(display.background[0], temp, DISPLAY_LIGHTS_WIDTH);
-    }
-    if (cols > 0) {
-        uint8_t temp = 0;
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
-            temp = display.background[y][0];
-            for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH - 1; x++) {
-                display.background[y][x] = display.background[y][x + 1];
-            }
-            if (!copy)
-                temp = fill;
-            display.background[y][DISPLAY_LIGHTS_WIDTH - 1] = temp;
-        }
-    }
-    else if (cols < 0) {
-        uint8_t temp = 0;
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
-            temp = display.background[y][DISPLAY_LIGHTS_WIDTH-1];
-            for (uint8_t x = DISPLAY_LIGHTS_WIDTH - 1; x > 0; x--) {
-                display.background[y][x] = display.background[y][x - 1];
-            }
-            if (!copy)
-                temp = fill;
-            display.background[y][0] = temp;
-        }
-    }
-}
-
-
-static void swap(uint8_t *x, uint8_t *y) {
-    uint8_t temp = *x;
-    *x = *y;
-    *y = temp;
-}
-
-
-static void rotate_background(int8_t degrees) {
-    // TODO: For rotations not 90˚, implement https://en.wikipedia.org/wiki/Rotation_matrix
-    if (degrees == 90) {
-        // Transpose x,y then reverse columns
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
-            for (uint8_t x = y+1; x < DISPLAY_LIGHTS_WIDTH; x++) {
-                swap(&display.background[y][x], &display.background[x][y]);
-            }
-        }
-
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
-            for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH / 2; x++) {
-                swap(&display.background[y][x], &display.background[y][DISPLAY_LIGHTS_WIDTH - x - 1]);
-            }
-        }
-    }
-    else if (degrees == -90) {
-        // transpose x,y then reverse rows
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
-            for (uint8_t x = y+1; x < DISPLAY_LIGHTS_WIDTH; x++) {
-                swap(&display.background[y][x], &display.background[x][y]);
-            }
-        }
-
-        for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT / 2; y++) {
-            for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
-                swap(&display.background[y][x], &display.background[DISPLAY_LIGHTS_HEIGHT - y - 1][x]);
+            led->border = -1;
+            for (uint8_t i = 0; i < sizeof(star_border) / sizeof(star_border[0]); i++) {
+                if (star_border[i][0] == y && star_border[i][1] == x)
+                    led->border = i;
             }
         }
     }
 }
 
 
-void patterns_step_sequence() {
-    // Function is called each time the music note changes. 
-    // Use this to imcrement the pattern sequence and update the lights.
+// Runs in the task that's playing music, so never wait
+static void queue_event(const music_event_t* event) {
+    xQueueSend(event_queue, event, 0);
+}
 
-    if (callback_func != NULL) {
-        callback_func();
+
+static float pitch_within(uint8_t note, uint8_t lowest, uint8_t highest) {
+    if (highest <= lowest)
+        return 0.5f;
+    return anim_clamp((note - lowest) / (float)(highest - lowest));
+}
+
+
+static void add_chord(const music_event_t* event) {
+    const music_song_t* song = &state.song;
+    const music_chord_t* chord = &event->chord;
+    uint8_t top = 0, bottom = UINT8_MAX;
+
+    for (uint8_t i = 0; i < chord->total; i++) {
+        if (chord->notes[i] > top)
+            top = chord->notes[i];
+        if (chord->notes[i] < bottom)
+            bottom = chord->notes[i];
     }
 
-    // ESP_LOG_BUFFER_HEXDUMP(TAG, display.background, DISPLAY_LIGHTS_TOTAL_AREA, ESP_LOG_INFO);
+    state.chord_count++;
+    state.hit = fminf(1.0f, state.hit * 0.4f + 0.55f + 0.15f * chord->total);
+    if (bottom < song->median && (chord->total > 1 || bottom + 3 < song->median))
+        state.bass = 1.0f;
+    if (top >= song->median || chord->total == 1)
+        state.melody = pitch_within(top, song->melody_lowest, song->melody_highest);
 
-    display_update_leds(&display);
+    for (uint8_t i = 0; i < chord->total; i++) {
+        uint8_t value = chord->notes[i];
+        bool duplicate = false;
+        for (uint8_t j = 0; j < i; j++) {
+            if (chord->notes[j] == value)
+                duplicate = true;
+        }
+        if (duplicate)
+            continue;
+
+        memmove(&state.notes[1], &state.notes[0], sizeof(note_t) * (PATTERNS_MAX_NOTES - 1));
+        state.notes[0] = (note_t) {
+            .time_us = event->time_us,
+            .pitch = pitch_within(value, song->lowest, song->highest),
+            .id = state.note_count++,
+            .melody = (value == top),
+            .bass = (value == bottom && value < song->median),
+        };
+        if (state.total_notes < PATTERNS_MAX_NOTES)
+            state.total_notes++;
+    }
 }
 
 
-void patterns_castle() {
-    ESP_LOGI(TAG, "Begin CASTLE pattern");
+// Bring the state up to date with the music
+static void state_advance(float seconds, int64_t now_us) {
+    music_event_t event;
+
+    state.hit *= expf(-seconds / 0.16f);
+    state.bass *= expf(-seconds / 0.26f);
+    state.melody_smooth += (state.melody - state.melody_smooth) * (1.0f - expf(-seconds / 0.06f));
+
+    while (xQueueReceive(event_queue, &event, 0) == pdTRUE) {
+        if (event.type == MUSIC_EVENT_START) {
+            state.song = event.song;
+            state.song_time_us = event.time_us;
+        }
+        else if (event.type == MUSIC_EVENT_CHORD) {
+            add_chord(&event);
+        }
+    }
+
+    state.seconds += seconds;
+    state.drive += seconds * (0.55f + 1.5f * state.hit);
+
+    if (state.song.duration_ms > 0) {
+        float ms = (now_us - state.song_time_us) / 1000.0f + state.song.start_ms;
+        state.progress = anim_clamp(ms / state.song.duration_ms);
+    }
+
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        state.notes[i].age = (now_us - state.notes[i].time_us) / 1000000.0f;
+    }
+}
+
+
+static void draw_frame(void) {
+    if (pattern->frame != NULL)
+        pattern->frame();
+
+    for (uint8_t i = 0; i < DISPLAY_LIGHTS_TOTAL; i++) {
+        frame[leds[i].y][leds[i].x] = anim_gamma(pattern->level(&leds[i]));
+    }
+}
+
+
+static void patterns_step(void* arg) {
+    int64_t last_time = 0;
+    TickType_t last_wake = xTaskGetTickCount();
+
+    while (1) {
+        bool drawn = false;
+
+        xSemaphoreTake(patterns_lock, portMAX_DELAY);
+        if (pattern != NULL) {
+            // Use the actual elapsed time so that the speed is independent of the frame rate.
+            int64_t now = esp_timer_get_time();
+            float ms = fminf((now - last_time) / 1000.0f, PATTERNS_MAX_FRAME_MS);
+            last_time = now;
+
+            state_advance(ms / 1000.0f, now);
+            draw_frame();
+            ESP_LOGD(TAG, "Frame took %lld us", esp_timer_get_time() - now);
+
+            display_update_leds(&display);
+            drawn = true;
+        }
+        xSemaphoreGive(patterns_lock);
+
+        if (!drawn) {
+            // Sleep until a pattern begins
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            last_time = esp_timer_get_time();
+            last_wake = xTaskGetTickCount();
+        }
+        else if (xTaskDelayUntil(&last_wake, PATTERNS_RATE_MS / portTICK_PERIOD_MS) == pdFALSE) {
+            // We're running late, but always let the other tasks run.
+            vTaskDelay(1);
+            last_wake = xTaskGetTickCount();
+        }
+    }
+}
+
+
+static void patterns_begin(const pattern_t* next) {
+    ESP_LOGI(TAG, "Begin %s pattern", next->name);
+
+    xSemaphoreTake(patterns_lock, portMAX_DELAY);
 
     display_reset(&display);
-    display.pattern = &castle;
-    memcpy(display.background, castle.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_castle_step;
+    display.background16 = frame;
+    memset(&state, 0, sizeof(state));
+    state.melody = state.melody_smooth = 0.5f;
+    xQueueReset(event_queue);
+
+    pattern = next;
+    if (pattern->begin != NULL)
+        pattern->begin();
+
+    xSemaphoreGive(patterns_lock);
+
+    music_event_callback(queue_event);
+    xTaskNotifyGive(patterns_task);
 }
 
 
-static void patterns_castle_step() {
-    // Scroll the checkered display up and to the left every frame
-    scroll_background(0, 1, true, 0);
+// Once this returns, nothing more will be drawn until the next pattern begins.
+void patterns_stop(void) {
+    music_event_callback(NULL);
+
+    xSemaphoreTake(patterns_lock, portMAX_DELAY);
+    pattern = NULL;
+    xSemaphoreGive(patterns_lock);
 }
 
 
-void patterns_checkered() {
-    ESP_LOGI(TAG, "Begin CHECKERED pattern");
+void patterns_init(void) {
+    leds_init();
 
-    display_reset(&display);
-    display.pattern = &checkered;
-    memcpy(display.background, checkered.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_checkered_step;
+    patterns_lock = xSemaphoreCreateMutex();
+    event_queue = xQueueCreate(PATTERNS_MAX_EVENTS, sizeof(music_event_t));
+    xTaskCreate(patterns_step, "patterns", 8192, NULL, PATTERNS_PRIORITY, &patterns_task);
+
+    ESP_LOGI(TAG, "Init success");
 }
 
 
-static void patterns_checkered_step() {
-    // Scroll the checkered display up and to the left every frame
-    scroll_background(-1, 0, true, 0);
+// BARS: A spectrum with low notes in the middle and high notes out toward the arms.  The bars
+// jump with each note and then fall.
+
+static float bars_top[DISPLAY_LIGHTS_WIDTH];
+static float bars_height[DISPLAY_LIGHTS_WIDTH];
+
+static void bars_frame(void) {
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        note_t* note = &state.notes[i];
+        note->a = note->age > 1.4f ? 0 : 1.02f * expf(-note->age / 0.42f);
+    }
+
+    for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
+        float position = fabsf(x - 7.5f) / 7.5f;
+        float height = 0.14f + 0.05f * sinf(x + state.seconds * 2.0f);
+
+        for (uint8_t i = 0; i < state.total_notes; i++) {
+            const note_t* note = &state.notes[i];
+            if (note->a > height)
+                height = fmaxf(height, note->a * anim_gauss((position - note->pitch) / 0.26f));
+        }
+        bars_height[x] = height;
+        bars_top[x] = 13.6f - height * 12.2f;
+    }
+}
+
+static float bars_level(const led_t* led) {
+    float below = led->y - bars_top[led->x];
+
+    return 0.06f
+        + anim_fade(-0.7f, 0.7f, below) * (0.22f + 0.30f * anim_clamp((15 - led->y) / 14.0f))
+        + 0.8f * anim_gauss(below / 0.75f) * anim_clamp(bars_height[led->x] * 1.5f);
+}
+
+static const pattern_t bars = { "BARS", NULL, bars_frame, bars_level };
+
+void patterns_bars(void) {
+    patterns_begin(&bars);
 }
 
 
-void patterns_curtains() {
-    ESP_LOGI(TAG, "Begin CURTAINS pattern");
+// BEACON: A two-armed beam that sweeps around, faster with each note.
 
-    display_reset(&display);
-    display.pattern = &curtains;
-    memcpy(display.background, curtains.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_curtains_step;
+static float beacon_level(const led_t* led) {
+    float beam = 0.5f + 0.5f * cosf(2.0f * (led->angle - state.drive * 3.4f));
+    beam = beam * beam * beam * beam;
+
+    return 0.05f
+        + beam * (0.42f + 0.5f * state.hit) * anim_fade(0, 1.2f, led->radius)
+        + 0.65f * state.hit * anim_gauss(led->radius / 1.8f)
+        + 0.5f * state.hit * anim_gauss((led->outline - 1.0f) / 0.14f) * beam;
+}
+
+static const pattern_t beacon = { "BEACON", NULL, NULL, beacon_level };
+
+void patterns_beacon(void) {
+    patterns_begin(&beacon);
 }
 
 
-static void patterns_curtains_step() {
-    // Scroll the curtains display down, add a row of 255 on top.
-    scroll_background(-1, 0, false, 255);
+// BUMP: A question block that jumps with each note, and sends a ring out to the points.
+
+static float bump_offset;
+
+static void bump_frame(void) {
+    bump_offset = 0;
+    if (state.total_notes > 0 && state.notes[0].age < 0.26f)
+        bump_offset = fmaxf(0, 3.0f * sinf(PI * state.notes[0].age / 0.26f));
+
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        note_t* note = &state.notes[i];
+        note->a = note->age < 0.7f ? expf(-note->age * 1.8f) : 0; // Brightness
+        note->b = note->age * 2.1f; // Size
+    }
+}
+
+static float bump_question(uint8_t x, int8_t y) {
+    if (y < 1 || y >= DISPLAY_LIGHTS_HEIGHT)
+        return 0;
+    return question[y][x] / 255.0f;
+}
+
+static float bump_level(const led_t* led) {
+    float y = led->y + bump_offset;
+    int8_t row = y;
+    float block = anim_lerp(bump_question(led->x, row), bump_question(led->x, row + 1), y - row);
+    float level = block > 0 ? 0.05f + (0.50f + 0.22f * state.hit) * powf(block, 0.9f) : 0.05f;
+
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        const note_t* note = &state.notes[i];
+        if (note->a > level)
+            level = fmaxf(level, note->a * anim_gauss((led->outline - note->b) / 0.13f));
+    }
+    return level;
+}
+
+static const pattern_t bump = { "BUMP", NULL, bump_frame, bump_level };
+
+void patterns_bump(void) {
+    patterns_begin(&bump);
 }
 
 
-void patterns_diamonds() {
-    ESP_LOGI(TAG, "Begin DIAMONDS pattern");
+// CHECKERS: A checkerboard that turns and zooms.  Each note kicks it around.
 
-    display_reset(&display);
-    display.pattern = &diamonds;
-    memcpy(display.background, diamonds.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_diamonds_step;
+static float checkers_cos, checkers_sin;
+
+static void checkers_frame(void) {
+    float angle = state.drive * 0.55f;
+    float zoom = 0.62f * (1.0f - 0.22f * state.hit) * 1.35f;
+
+    checkers_cos = cosf(angle) * zoom;
+    checkers_sin = sinf(angle) * zoom;
+}
+
+static float checkers_level(const led_t* led) {
+    float u = led->dx * checkers_cos - led->dy * checkers_sin;
+    float v = led->dx * checkers_sin + led->dy * checkers_cos;
+
+    return 0.07f
+        + (0.42f + 0.4f * state.hit) * anim_fade(-0.12f, 0.42f, sinf(u) * sinf(v))
+            * (1.0f - 0.25f * led->outline)
+        + 0.2f * state.hit * anim_gauss((led->outline - 1.0f) / 0.2f);
+}
+
+static const pattern_t checkers = { "CHECKERS", NULL, checkers_frame, checkers_level };
+
+void patterns_checkers(void) {
+    patterns_begin(&checkers);
 }
 
 
-static void patterns_diamonds_step() {
-    invert_background();
+// COMETS: Each note is a shooting star.  Higher notes fly higher and faster.
+
+static void comets_frame(void) {
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        note_t* note = &state.notes[i];
+        float distance = note->age * (13.0f + note->pitch * 7.0f);
+
+        note->a = 16.5f - distance; // Position of the head
+        note->b = 12.5f - note->pitch * 10.0f + distance * 0.32f;
+        note->c = note->age > 1.3f ? 0 : (note->melody ? 1.0f : 0.6f); // Brightness
+    }
+}
+
+static float comets_level(const led_t* led) {
+    float level = 0.07f + 0.10f * anim_noise(led->x * 0.35f + state.drive * 0.8f, led->y * 0.35f, state.seconds * 0.3f);
+
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        const note_t* note = &state.notes[i];
+        if (note->c <= level)
+            continue;
+
+        float dx = led->x - note->a;
+        float dy = led->y - note->b;
+        float along = dx * 0.952f - dy * 0.305f; // Distance behind the head
+        float across = dx * 0.305f + dy * 0.952f;
+        if (along < -1.5f || fabsf(across) > 6.0f)
+            continue;
+
+        float width = 0.95f + 0.05f * along;
+        float spread = anim_gauss(across / width) * note->c;
+        if (spread <= level)
+            continue;
+
+        float tail = along < 0 ? anim_gauss(along / 0.8f) : expf(-along / 3.2f);
+        level = fmaxf(level, tail * spread);
+    }
+    return level;
+}
+
+static const pattern_t comets = { "COMETS", NULL, comets_frame, comets_level };
+
+void patterns_comets(void) {
+    patterns_begin(&comets);
 }
 
 
-void patterns_fireworks() {
-    ESP_LOGI(TAG, "Begin FIREWORKS pattern");
+// DRAIN: Spiral arms that wind inward as the song plays, until only an ember is left.
 
-    display_reset(&display);
-    // TBD
-    // display.pattern = &fireworks;
-    // memcpy(display.background, fireworks.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_fireworks_step;
+static float drain_size, drain_turn;
+
+static void drain_frame(void) {
+    float amount = state.progress * state.progress;
+
+    drain_size = 1.15f - 0.95f * amount;
+    drain_turn = state.drive * 4.0f + amount * 9.0f;
+}
+
+static float drain_level(const led_t* led) {
+    float edge = led->outline - drain_size;
+    float inside = anim_fade(0.18f, -0.12f, edge);
+    float arms = 0;
+
+    if (inside > 0)
+        arms = powf(0.5f + 0.5f * cosf(3.0f * led->angle + led->radius * 0.75f + drain_turn), 1.8f);
+
+    return 0.03f
+        + inside * (0.08f + (0.55f + 0.35f * state.hit) * arms)
+        + 0.5f * state.hit * anim_gauss(edge / 0.12f)
+        + 0.55f * state.progress * anim_gauss(led->radius / 1.6f);
+}
+
+static const pattern_t drain = { "DRAIN", NULL, drain_frame, drain_level };
+
+void patterns_drain(void) {
+    patterns_begin(&drain);
 }
 
 
-static void patterns_fireworks_step() {
-    // TBD
-}
+// EMBERS: Coals that breathe with each note, and slowly go dark behind the game over text.
 
+#define EMBERS_TEXT_SCROLL_SECONDS 0.1f
 
-void patterns_flash() {
-    ESP_LOGI(TAG, "Begin FLASH pattern");
+static float embers_text_next;
 
-    display_reset(&display);
-    display.pattern = NULL;
-    callback_func = patterns_flash_step;
-}
-
-
-static void patterns_flash_step() {
-    invert_background();
-}
-
-
-void patterns_gameover() {
-    display.pattern = &sweep;
-
-    display_reset(&display);
-    memcpy(display.background, sweep.data, DISPLAY_LIGHTS_TOTAL_AREA);
+static void embers_begin(void) {
     text_write_string(&display, "  GAME OVER");
-    callback_func = patterns_gameover_step;
-    xTaskCreate(patterns_gameover_text_step, "gameover", 8192, NULL, 5, &text_task);
+    embers_text_next = EMBERS_TEXT_SCROLL_SECONDS;
 }
 
-
-static void patterns_gameover_step() {
-    scroll_background(-1, 0, true, 0);
-}
-
-
-static void patterns_gameover_text_step() {
-    while(1) {
+static void embers_frame(void) {
+    if (state.seconds >= embers_text_next) {
         text_scroll(&display);
-        display_update_leds(&display);
-        vTaskDelay(100 / portTICK_RATE_MS);
+        embers_text_next += EMBERS_TEXT_SCROLL_SECONDS;
     }
 }
 
+static float embers_level(const led_t* led) {
+    float coal = anim_noise(led->x * 0.45f, led->y * 0.4f + state.seconds * 0.5f, state.seconds * 0.35f);
+    float spark = anim_noise(led->x * 0.9f, led->y * 0.9f + state.seconds * 1.4f, state.seconds * 0.8f);
 
-void patterns_gameover_stop() {
-    vTaskDelete(text_task);
+    return 0.03f + (1.0f - 0.6f * state.progress)
+        * ((0.62f + 0.5f * state.hit) * powf(coal, 1.3f) + 0.75f * anim_fade(0.55f, 0.85f, spark))
+        * (0.4f + 0.6f * led->y / 15.0f);
+}
+
+static const pattern_t embers = { "EMBERS", embers_begin, embers_frame, embers_level };
+
+void patterns_embers(void) {
+    patterns_begin(&embers);
 }
 
 
-static void patterns_gol_step() {
-    // Use Game of Life rules to animate the.background pattern
-    gol_next_generation(&display);
+// FIRE: Flames that leap with each note.
+
+static float fire_time, fire_heat;
+
+static void fire_frame(void) {
+    fire_time = state.drive * 0.75f + state.seconds * 0.45f;
+    fire_heat = 0.80f + 0.38f * state.hit + 0.16f * state.bass;
+}
+
+static float fire_level(const led_t* led) {
+    float x = led->x, y = led->y;
+    float flames = anim_noise(x * 0.38f, y * 0.30f + fire_time * 2.6f, fire_time * 0.7f) * 0.70f
+                 + anim_noise(x * 0.80f, y * 0.60f + fire_time * 4.2f, fire_time) * 0.35f;
+
+    return 0.10f
+        + flames * (0.40f + y / 15.0f * 0.75f) * fire_heat
+        - (15.0f - y) * (0.030f - 0.016f * state.hit);
+}
+
+static const pattern_t fire = { "FIRE", NULL, fire_frame, fire_level };
+
+void patterns_fire(void) {
+    patterns_begin(&fire);
 }
 
 
-void patterns_gol_cross_2() {
-    ESP_LOGI(TAG, "Begin GOL_CROSS_2 pattern");
+// FIREWORKS: Each note is a burst, with sparks that slow, droop, and fade.
 
-    display_reset(&display);
-    memcpy(display.grid, gol_cross_2, GOL_GRID_TOTAL_AREA);
-    callback_func = patterns_gol_step;
-}
+static void fireworks_frame(void) {
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        note_t* note = &state.notes[i];
+        float size = (1.0f - expf(-note->age * 3.4f)) * (note->melody ? 1.0f : 0.65f);
+        float random_x = anim_hash(note->id, 20, 16) / 4294967296.0f;
+        float random_y = anim_hash(note->id, 37, 21) / 4294967296.0f;
 
-
-void patterns_gol_four_blinkers_four_blocks() {
-    ESP_LOGI(TAG, "Begin GOL_FOUR_BLINKERS_FOUR_BLOCKS pattern");
-
-    display_reset(&display);
-    memcpy(display.grid, gol_four_blinkers_four_blocks, GOL_GRID_TOTAL_AREA);
-    callback_func = patterns_gol_step;
-}
-
-
-void patterns_gol_galaxy() {
-    ESP_LOGI(TAG, "Begin GOL_GALAXY pattern");
-
-    display_reset(&display);
-    memcpy(display.grid, gol_galaxy, GOL_GRID_TOTAL_AREA);
-    callback_func = patterns_gol_step;
-}
-
-
-void patterns_gol_pentadecathlon() {
-    ESP_LOGI(TAG, "Begin GOL_PENTADECATHLON pattern");
-
-    display_reset(&display);
-    memcpy(display.grid, gol_pentadecathlon, GOL_GRID_TOTAL_AREA);
-    callback_func = patterns_gol_step;
-}
-
-
-void patterns_gol_sprinkles() {
-    ESP_LOGI(TAG, "Begin GOL_SPRINKLES pattern");
-
-    // Sprinkles (like sparkles, but 1x3 and 3x1 Game Of Life beacons)
-    display_reset(&display);
-    memcpy(display.grid, gol_sprinkles, GOL_GRID_TOTAL_AREA);
-    callback_func = patterns_gol_step;
-}
-
-
-static uint8_t lines_direction = 0;
-static uint16_t lines_time = 0;
-
-
-void patterns_lines() {
-    ESP_LOGI(TAG, "Begin LINES pattern");
-
-    lines_direction = 0;
-    lines_time = 0;
-    display_reset(&display);
-    display.pattern = &lines;
-    memcpy(display.background, lines.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_lines_step;
-}
-
-
-static void patterns_lines_step() {
-    // After every 22 steps, rotate the pattern and change scroll direction
-    if (lines_time++ >= 22) {
-        rotate_background(90);
-        lines_direction++;
-        lines_time = 0;
-    }
-
-    if (lines_direction == 0) {
-        scroll_background(0, 1, true, 0);
-    }
-    else if (lines_direction == 1) {
-        scroll_background(1, 0, true, 0);
-    }
-    else if (lines_direction == 2) {
-        scroll_background(0, -1, true, 0);
-    }
-    else if (lines_direction == 3) {
-        scroll_background(-1, 0, true, 0);
-    }
-    else {
-        lines_direction = 0;
-        scroll_background(0, 1, true, 0);
+        note->a = 3.0f + random_x * 9.0f; // Position
+        note->b = 10.5f - note->pitch * 6.5f + random_y * 1.5f + note->age * note->age * 1.8f;
+        note->c = 0.4f + 5.2f * size; // Radius
+        note->d = note->age > 1.3f ? 0 : expf(-note->age * 1.9f); // Brightness
     }
 }
 
+static float fireworks_level(const led_t* led) {
+    float level = 0.05f;
 
-void patterns_question() {
-    ESP_LOGI(TAG, "Begin QUESTION pattern");
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        const note_t* note = &state.notes[i];
+        if (note->d == 0)
+            continue;
 
-    display_reset(&display);
-    display.pattern = &question;
-    memcpy(display.background, question.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_question_step;
+        float dx = led->x - note->a;
+        float dy = led->y - note->b;
+        float reach = note->c + 2.85f; // Beyond this there's nothing to see
+        if (reach < 4.8f && note->age < 0.4f)
+            reach = 4.8f; // ...except for the initial flash
+        float squared = dx * dx + dy * dy;
+        if (squared > reach * reach)
+            continue;
+
+        float distance = sqrtf(squared);
+        float ring = note->d * 1.45f * anim_gauss((distance - note->c) / 0.95f);
+        if (ring > level) {
+            float arms = 0.55f + 0.45f * cosf(atan2f(dy, dx) * 7.0f + note->id);
+            level = fmaxf(level, ring * arms);
+        }
+        if (note->age < 0.4f)
+            level = fmaxf(level, 0.9f * expf(-note->age * 9.0f) * anim_gauss(distance / 1.6f));
+        if (distance < note->c)
+            level = fmaxf(level, note->d * 0.22f * anim_fade(note->c, 0, distance));
+    }
+    return level;
+}
+
+static const pattern_t fireworks = { "FIREWORKS", NULL, fireworks_frame, fireworks_level };
+
+void patterns_fireworks(void) {
+    patterns_begin(&fireworks);
 }
 
 
-static void patterns_question_step() {
-    invert_background();
+// FLARE: Rays that surge out from the centre with each note, as lights chase around the outline.
+
+static float flare_time;
+
+static void flare_frame(void) {
+    flare_time = state.drive * 0.9f + state.seconds * 0.35f;
+}
+
+static float flare_level(const led_t* led) {
+    float rays = anim_noise(led->unit_x * 2.2f + 9.0f, led->unit_y * 2.2f + 9.0f, led->radius * 0.42f - flare_time * 1.9f + 50.0f);
+    float level = 0.80f - 0.15f * (1.0f - state.hit) - led->radius * 0.082f
+        + (rays - 0.5f) * (0.38f + led->radius * 0.1f);
+
+    if (led->border >= 0) {
+        float chase = led->border * 4 / (float)(sizeof(star_border) / sizeof(star_border[0])) - state.drive * 0.9f;
+        chase -= floorf(chase);
+        level = fmaxf(level * 0.55f, chase * chase * chase * (0.7f + 0.3f * state.hit));
+    }
+    return level;
+}
+
+static const pattern_t flare = { "FLARE", NULL, flare_frame, flare_level };
+
+void patterns_flare(void) {
+    patterns_begin(&flare);
 }
 
 
-void patterns_radar() {
-    ESP_LOGI(TAG, "Begin RADAR pattern");
+// GAME OF LIFE: Each group of notes is a generation, and cells fade as they die.
 
-    display_reset(&display);
-    display.pattern = &radar;
-    memcpy(display.background, radar.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_radar_step;
+static float gol_levels[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
+static uint8_t gol_alive[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
+static uint32_t gol_generation;
+static float gol_seconds;
+
+static void gol_begin(const uint8_t grid[GOL_GRID_HEIGHT][GOL_GRID_WIDTH]) {
+    memcpy(display.grid, grid, GOL_GRID_TOTAL_AREA);
+    memset(gol_levels, 0, sizeof(gol_levels));
+    memset(gol_alive, 0, sizeof(gol_alive));
+    gol_generation = 0;
+    gol_seconds = 0;
 }
 
+static void gol_frame(void) {
+    float fade = expf(-(state.seconds - gol_seconds) / 0.12f);
+    gol_seconds = state.seconds;
 
-static void patterns_radar_step() {
-    // TODO: Actually only rotate 15˚ every frame. Alternatively, draw the
-    // lines dynamically and fill.
-    rotate_background(-90);
-}
+    if (gol_generation != state.chord_count) {
+        gol_generation = state.chord_count;
+        gol_next_generation(&display);
 
+        // The generation is drawn to the overlay, which would hide the fading.
+        memcpy(gol_alive, display.overlay, sizeof(gol_alive));
+        memset(display.overlay, 0, sizeof(display.overlay));
+    }
 
-void patterns_random() {
-    ESP_LOGI(TAG, "Begin RANDOM pattern");
-
-    display_reset(&display);
-    callback_func = patterns_random_step;
-    patterns_random_step();
-}
-
-
-static void patterns_random_step() {
-    uint8_t i, j;
-    esp_fill_random(display.background, DISPLAY_LIGHTS_TOTAL_AREA);
-
-    for (i = 0; i < 16; i++) {
-        for (j = 0; j < 16; j++) {
-            display.background[i][j] >>= 7;
-            display.background[i][j] <<= 7;
+    for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
+        for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
+            gol_levels[y][x] = gol_alive[y][x] ? 0.9f : gol_levels[y][x] * fade;
         }
     }
 }
 
+static float gol_level(const led_t* led) {
+    return gol_levels[led->y][led->x];
+}
 
-static double sand_time = 0;
-static const uint8_t sand_color[] = { 0, 64, 128, 192, 255, 192, 128, 64 };
-static const uint8_t sand_z[] = { 0, 1, 2, 3, 4, 3, 2, 1 };
+#define GOL_PATTERN(name, title) \
+    static void name##_begin(void) { gol_begin(name); } \
+    static const pattern_t name##_pattern = { title, name##_begin, gol_frame, gol_level }; \
+    void patterns_##name(void) { patterns_begin(&name##_pattern); }
+
+GOL_PATTERN(gol_cross_2, "GOL_CROSS_2")
+GOL_PATTERN(gol_four_blinkers_four_blocks, "GOL_FOUR_BLINKERS_FOUR_BLOCKS")
+GOL_PATTERN(gol_galaxy, "GOL_GALAXY")
+GOL_PATTERN(gol_pentadecathlon, "GOL_PENTADECATHLON")
+GOL_PATTERN(gol_sprinkles, "GOL_SPRINKLES") // Like sparkles, but 1x3 and 3x1 beacons
 
 
-void patterns_sand() {
-    ESP_LOGI(TAG, "Begin SIREN pattern");
+// GROW: A star that swells with each note.  Higher notes make it larger.
 
-    display_reset(&display);
-    display.pattern = NULL;
-    memset(display.background, 0, DISPLAY_LIGHTS_TOTAL_AREA);
-    sand_time = 0;
+static float grow_size;
 
-    callback_func = patterns_sand_step;
+static void grow_frame(void) {
+    grow_size = 0.28f + 0.72f * state.melody_smooth + 0.14f * state.hit;
+}
+
+static float grow_level(const led_t* led) {
+    float edge = led->outline - grow_size;
+
+    return 0.05f
+        + 0.45f * anim_fade(0.1f, -0.1f, edge) * (0.65f + 0.35f * state.hit)
+        + 0.95f * anim_gauss(edge / 0.11f) * (0.5f + 0.5f * state.hit)
+        + 0.16f * state.hit * anim_fade(-0.1f, 0.4f, edge);
+}
+
+static const pattern_t grow = { "GROW", NULL, grow_frame, grow_level };
+
+void patterns_grow(void) {
+    patterns_begin(&grow);
 }
 
 
-static void patterns_sand_step() {
-    float c, v;
+// KALEIDOSCOPE: Five-fold petals, one for each point of the star, that bloom with each chord.
 
-    for(int8_t i = -8; i < 8; i++) {
-        for(int8_t j = -8; j < 8; j++) {
-            c = i / (1 + abs(j)) + sin(j/8);
-            v = j * sand_z[(int16_t)(c-sand_time)%8]/16;
-            draw_line(&display, 8+i, 8+j-v, 8+i, 8+j,
-                    sand_color[(int16_t)(c-sand_time)%8]);
+static float kaleidoscope_cos, kaleidoscope_sin;
+
+static void kaleidoscope_frame(void) {
+    float turn = 5.0f * state.drive * 0.35f;
+
+    kaleidoscope_cos = cosf(turn);
+    kaleidoscope_sin = sinf(turn);
+}
+
+static float kaleidoscope_level(const led_t* led) {
+    float turned = led->cos5 * kaleidoscope_cos - led->sin5 * kaleidoscope_sin;
+    float petals = 0.5f + 0.5f * sinf(led->radius * (0.95f - 0.18f * state.hit) - state.drive * 2.1f + 1.5f * turned);
+    float points = 0.5f + 0.5f * sinf(led->radius * 0.5f + state.drive * 0.8f + 2.2f * led->cos5);
+
+    return 0.04f
+        + (0.62f + 0.38f * state.hit) * powf(petals, 1.8f) * (0.55f + 0.45f * points)
+        + 0.18f * points * points;
+}
+
+static const pattern_t kaleidoscope = { "KALEIDOSCOPE", NULL, kaleidoscope_frame, kaleidoscope_level };
+
+void patterns_kaleidoscope(void) {
+    patterns_begin(&kaleidoscope);
+}
+
+
+// RIBBON: The melody as a glowing line that scrolls past; its height is the pitch.  Bass notes
+// lift the hills below.
+
+#define RIBBON_HISTORY 64
+#define RIBBON_SECONDS_PER_LED 0.085f
+
+static struct {
+    float seconds;
+    float melody;
+    float level;
+} ribbon_history[RIBBON_HISTORY];
+static uint8_t ribbon_total, ribbon_next;
+
+static float ribbon_hill[DISPLAY_LIGHTS_WIDTH];
+static float ribbon_y[DISPLAY_LIGHTS_WIDTH];
+static float ribbon_brightness[DISPLAY_LIGHTS_WIDTH];
+
+static void ribbon_begin(void) {
+    ribbon_total = 0;
+    ribbon_next = 0;
+}
+
+static void ribbon_frame(void) {
+    ribbon_history[ribbon_next].seconds = state.seconds;
+    ribbon_history[ribbon_next].melody = state.melody_smooth;
+    ribbon_history[ribbon_next].level = fminf(1.0f, 0.35f + state.hit);
+    ribbon_next = (ribbon_next + 1) % RIBBON_HISTORY;
+    if (ribbon_total < RIBBON_HISTORY)
+        ribbon_total++;
+
+    for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
+        float age = (15 - x) * RIBBON_SECONDS_PER_LED;
+
+        ribbon_hill[x] = 12.6f - 1.2f * state.bass
+            + 1.5f * sinf(x * 0.55f + state.drive * 2.2f)
+            + 0.8f * sinf(x * 0.27f + state.drive * 1.1f + 2.0f);
+
+        // Find the melody at the time which has now scrolled to this column.
+        ribbon_brightness[x] = 0;
+        for (uint8_t i = 1; i <= ribbon_total; i++) {
+            uint8_t index = (ribbon_next + RIBBON_HISTORY - i) % RIBBON_HISTORY;
+            if (state.seconds - ribbon_history[index].seconds >= age) {
+                ribbon_y[x] = 10.6f - ribbon_history[index].melody * 8.4f;
+                ribbon_brightness[x] = 0.35f + 0.65f * ribbon_history[index].level;
+                break;
+            }
         }
     }
-    sand_time = sand_time - 1/10;
+}
+
+static float ribbon_level(const led_t* led) {
+    float level = 0.08f + 0.24f * anim_fade(-0.8f, 1.2f, led->y - ribbon_hill[led->x]);
+
+    if (ribbon_brightness[led->x] > 0) {
+        float distance = fabsf(led->y - ribbon_y[led->x]);
+
+        level = fmaxf(level, ribbon_brightness[led->x] * anim_gauss(distance / 1.15f));
+        level = fmaxf(level, 0.28f * anim_gauss(distance / 2.6f));
+        if (led->x >= 14)
+            level += 0.25f * state.hit * anim_gauss(distance / 2.0f);
+    }
+    return level;
+}
+
+static const pattern_t ribbon = { "RIBBON", ribbon_begin, ribbon_frame, ribbon_level };
+
+void patterns_ribbon(void) {
+    patterns_begin(&ribbon);
 }
 
 
-void patterns_siren() {
-    ESP_LOGI(TAG, "Begin SIREN pattern");
+// TUNNEL: Star-shaped rings.  Bass notes launch them inward, and the melody outward.
 
-    display_reset(&display);
-    display.pattern = &siren;
-    memcpy(display.background, siren.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_siren_step;
-}
+static void tunnel_frame(void) {
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        note_t* note = &state.notes[i];
 
-
-static void patterns_siren_step() {
-    rotate_background(90);
-}
-
-
-void patterns_spiral() {
-    ESP_LOGI(TAG, "Begin SPIRAL pattern");
-
-    display_reset(&display);
-    display.pattern = &spiral;
-    memcpy(display.background, spiral.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_spiral_step;
-}
-
-
-static void patterns_spiral_step() {
-    rotate_background(90);
-}
-
-
-void patterns_sweep() {
-    ESP_LOGI(TAG, "Begin SWEEP pattern");
-
-    display_reset(&display);
-    display.pattern = &sweep;
-    memcpy(display.background, sweep.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_sweep_step;
-}
-
-
-static void patterns_sweep_step() {
-    // Sweep from right to left
-    scroll_background(1, 0, true, 0);
-}
-
-
-void patterns_swipe() {
-    ESP_LOGI(TAG, "Begin SWIPE pattern");
-
-    display_reset(&display);
-    display.pattern = &swipe;
-    // pattern_set_background(&display, 0, 0);
-    memcpy(display.background, swipe.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_swipe_step;
-}
-
-
-static void patterns_swipe_step() {
-    // Sweep from right to left
-    scroll_background(0, 1, true, 0);
-}
-
-
-void patterns_swoosh() {
-    ESP_LOGI(TAG, "Begin SWOOSH pattern");
-
-    display_reset(&display);
-    display.pattern = &swoosh;
-    memcpy(display.background, swoosh.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_swoosh_step;
-}
-    
-
-static void patterns_swoosh_step() {
-    scroll_background(0, 1, true, 0);
-}
-
-
-void patterns_starman() {
-    ESP_LOGI(TAG, "Begin STARMAN pattern");
-
-    display_reset(&display);
-    display.pattern = &swoosh;
-    memcpy(display.background, swoosh.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_starman_step;
-
-    size_t border_length = sizeof(star_border)/3;
-    uint8_t intensity = 0xF0;
-
-    for (uint8_t i = 0; i < border_length; i++ ) {
-        star_border[i][2] = intensity;
-        intensity -= 0x30;
+        note->a = 0; // Brightness
+        if (note->age > 1.1f || !(note->bass || note->melody))
+            continue;
+        note->a = (note->bass ? 1.0f : 0.55f) * expf(-note->age * 1.5f);
+        note->b = note->bass ? 1.05f - note->age : note->age * 1.25f; // Size
+        note->c = note->bass ? 1.0f / 0.13f : 1.0f / 0.1f; // Sharpness
     }
 }
-    
 
-static void patterns_starman_step() {
-    size_t border_length = sizeof(star_border)/3;
-    uint8_t i, x, y;
+static float tunnel_level(const led_t* led) {
+    float ring = 0.5f + 0.5f * cosf(2.0f * PI * (led->outline * 1.7f + state.drive * 0.55f));
+    float level = 0.05f + 0.17f * ring * ring * ring;
 
-    y = star_border[border_length-1][0];
-    x = star_border[border_length-1][1];
-    star_border[border_length-1][2] = star_border[0][2];
-    display.overlay[y][x] = star_border[border_length-1][2];
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        const note_t* note = &state.notes[i];
+        if (note->a > level)
+            level = fmaxf(level, note->a * anim_gauss((led->outline - note->b) * note->c));
+    }
+    return level;
+}
 
-    for (i = 0; i < border_length - 1; i++ ) {
-        y = star_border[i][0];
-        x = star_border[i][1];
-        star_border[i][2] = star_border[i+1][2];
-        display.overlay[y][x] = star_border[i][2];
+static const pattern_t tunnel = { "TUNNEL", NULL, tunnel_frame, tunnel_level };
+
+void patterns_tunnel(void) {
+    patterns_begin(&tunnel);
+}
+
+
+// WATER: Rippling light below a moving surface.  The melody releases bubbles, at their pitch.
+
+static float water_surface[DISPLAY_LIGHTS_WIDTH];
+static float water_column[DISPLAY_LIGHTS_WIDTH];
+static float water_row[DISPLAY_LIGHTS_HEIGHT];
+
+static void water_frame(void) {
+    float time = state.drive;
+
+    for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
+        water_surface[x] = 4.0f + 1.1f * sinf(x * 0.5f + time * 1.5f) + 0.7f * sinf(x * 0.9f - time * 1.1f);
+        water_column[x] = 1.3f * sinf(x * 0.3f - time * 0.7f);
+    }
+    for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
+        water_row[y] = 1.6f * sinf(y * 0.35f + time * 0.9f);
     }
 
-    scroll_background(0, 1, true, 0);
-}
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        note_t* note = &state.notes[i];
 
-
-void patterns_swoop() {
-    ESP_LOGI(TAG, "Begin SWOOP pattern");
-
-    display_reset(&display);
-    // TBD
-    // display.pattern = &swoop;
-    // memcpy(display.background, swoop.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_swoop_step;
-}
-
-
-static void patterns_swoop_step() {
-    scroll_background(0, 1, true, 0);
-}
-
-
-void patterns_thump() {
-    ESP_LOGI(TAG, "Begin WAVES pattern");
-
-    display_reset(&display);
-    // TBD
-    // display.pattern = thump[0];
-    // memcpy(display.background, thump[0].data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_thump_step;
-}
-
-
-static void patterns_thump_step() {
-    // TBD:  Jump right to largest "thump" image at instrument play, decay to smallest "thump" image while not playing
-    // You know, like a drum.
-}
-
-
-// Incase the waves pattern is interrupted and needs to restart, store the state statically and reset it at start;
-static int8_t waves_height = 0;
-static bool waves_down = true;
-
-void patterns_waves() {
-    ESP_LOGI(TAG, "Begin WAVES pattern");
-
-    waves_height = 0;
-    waves_down = true;
-
-    display_reset(&display);
-    display.pattern = &waves;
-    memcpy(display.background, waves.data, DISPLAY_LIGHTS_TOTAL_AREA);
-    callback_func = patterns_waves_step;
-}
-
-
-static void patterns_waves_step() {
-    // The waves pattern scrolls from left to right, and simultaneously slides up and down
-    if (waves_height < -2 || waves_height > 2)
-        waves_down = !waves_down;
-
-    if (waves_down) {
-        scroll_background(-1, 0, false, 4);
-        scroll_background(0, -1, true, 4);
-        waves_height++;
+        note->a = !note->melody || note->age > 2.2f ? 0 : 1.0f - note->age / 2.4f; // Brightness
+        note->b = 1.5f + note->pitch * 13.0f + 0.6f * sinf(note->age * 5.0f + note->id); // Position
+        note->c = 14.5f - note->age * 6.2f;
     }
-    else {
-        scroll_background(1, 0, false, 64);
-        scroll_background(0, -1, true, 64);
-        waves_height--;
+}
+
+static float water_level(const led_t* led) {
+    float depth = led->y - water_surface[led->x];
+    float ripple = sinf(led->x * 0.62f + water_row[led->y] + state.drive)
+        + sinf(led->y * 0.7f - led->x * 0.28f + water_column[led->x] - state.drive * 1.2f);
+    float light = anim_clamp(1.0f - fabsf(ripple) * 0.62f);
+    float level = (0.16f + 0.30f * light * light) * anim_fade(-1.0f, 1.0f, depth)
+        + 0.5f * anim_gauss(depth / 0.8f) * (0.6f + 0.4f * state.bass);
+
+    for (uint8_t i = 0; i < state.total_notes; i++) {
+        const note_t* note = &state.notes[i];
+        float dx = led->x - note->b;
+        float dy = led->y - note->c;
+        if (note->a <= level || fabsf(dx) > 3.2f || fabsf(dy) > 3.2f)
+            continue;
+        level = fmaxf(level, note->a * anim_gauss(sqrtf(dx * dx + dy * dy) / 1.05f));
     }
+    return level;
+}
+
+static const pattern_t water = { "WATER", NULL, water_frame, water_level };
+
+void patterns_water(void) {
+    patterns_begin(&water);
 }

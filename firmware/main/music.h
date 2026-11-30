@@ -17,6 +17,10 @@
 #ifndef MUSIC_H
 #define MUSIC_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 #define CMD_PLAYNOTE   0x90  /* play a note: low nibble is generator #, note is next byte */
 #define CMD_STOPNOTE   0x80  /* stop a note: low nibble is generator # */
 #define CMD_INSTRUMENT 0xC0  /* change instrument; low nibble is generator #, instrument is next byte */
@@ -54,7 +58,42 @@ typedef enum {
 
 typedef unsigned char byte;
 
+#define MUSIC_MAX_CHANNELS 4
+
+// Facts about a whole score, so that an animation can relate each note to the rest of the
+// song.  Notes are as they appear in the score (MIDI note numbers).
+typedef struct {
+    uint8_t  lowest;
+    uint8_t  highest;
+    uint8_t  median;
+    uint8_t  melody_lowest;  // The range of the upper half of the notes, without outliers
+    uint8_t  melody_highest;
+    uint32_t duration_ms;
+    uint32_t start_ms;       // Where playback begins, as a song may resume part way through
+} music_song_t;
+
+// Notes that begin at the same moment
+typedef struct {
+    uint8_t total;
+    uint8_t notes[MUSIC_MAX_CHANNELS];
+} music_chord_t;
+
+typedef enum {
+    MUSIC_EVENT_START,
+    MUSIC_EVENT_CHORD,
+} music_event_type_t;
+
+typedef struct {
+    music_event_type_t type;
+    int64_t time_us; // When it occurred, per esp_timer_get_time()
+    union {
+        music_song_t  song;
+        music_chord_t chord;
+    };
+} music_event_t;
+
 void music_callback(bool (*callback)(uint32_t));
+void music_event_callback(void (*callback)(const music_event_t*));
 size_t music_get_score_length(const byte* score);
 uint32_t music_playscore(const byte* score);
 uint32_t music_playscore_at_time(const byte*, uint32_t);

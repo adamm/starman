@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "anim.h"
 #include "buttons.h"
 #include "config.h"
 #include "display.h"
@@ -98,21 +99,13 @@ static const uint8_t sparkle_ball[SPARKLE_BALL_SIZE][SPARKLE_BALL_SIZE] = {
     {   0,   0,   0,  22,  22,  22,   0,   0,   0 },
 };
 
-// LED brightness is linear, but our eyes are not.
-#define GAMMA 2.2f
-
-// Number of noise grid points in each direction before the noise repeats (power of two)
+// Number of noise grid points in each direction before the noise repeats
 #define NOISE_PERIOD 256
 
 
 // Return a random value between 0 and 1
 static float random_unit(void) {
     return random_value_within_int(10000) / 10000.0f;
-}
-
-
-static float clamp(float value) {
-    return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
 }
 
 
@@ -123,46 +116,6 @@ static float wrap(float value, float period) {
     if (value < 0.0f)
         return value + period;
     return value;
-}
-
-
-static float lerp(float a, float b, float amount) {
-    return a + (b - a) * amount;
-}
-
-
-static float smoothstep(float value) {
-    return value * value * (3.0f - 2.0f * value);
-}
-
-
-// A repeatable pseudo-random value between 0 and 1 for each point on the noise grid
-static float noise_point(int32_t x, int32_t y, int32_t z) {
-    uint32_t n = (uint32_t)(x & (NOISE_PERIOD - 1)) * 374761393u
-               + (uint32_t)(y & (NOISE_PERIOD - 1)) * 668265263u
-               + (uint32_t)(z & (NOISE_PERIOD - 1)) * 2146249080u;
-    n = (n ^ (n >> 13)) * 1274126177u;
-    return (n ^ (n >> 16)) / (float)UINT32_MAX;
-}
-
-
-// 3D value noise: smoothly blend between random values at the surrounding 8 grid points
-static float noise(float x, float y, float z) {
-    int32_t ix = floorf(x);
-    int32_t iy = floorf(y);
-    int32_t iz = floorf(z);
-    float fx = smoothstep(x - ix);
-    float fy = smoothstep(y - iy);
-    float fz = smoothstep(z - iz);
-    float layer[2];
-
-    for (uint8_t i = 0; i < 2; i++) {
-        layer[i] = lerp(
-            lerp(noise_point(ix, iy,     iz + i), noise_point(ix + 1, iy,     iz + i), fx),
-            lerp(noise_point(ix, iy + 1, iz + i), noise_point(ix + 1, iy + 1, iz + i), fx),
-            fy);
-    }
-    return lerp(layer[0], layer[1], fz);
 }
 
 
@@ -177,13 +130,13 @@ static void shimmer_advance(float seconds) {
 // Return the brightness of the shimmer as it's perceived (0 to 1)
 static float shimmer_level(uint8_t x, uint8_t y) {
     // A slowly drifting glow...
-    float glow = 0.12f + 0.62f * noise(x * 0.2f + shimmer.x, y * 0.2f + shimmer.y, shimmer.z);
+    float glow = 0.12f + 0.62f * anim_noise(x * 0.2f + shimmer.x, y * 0.2f + shimmer.y, shimmer.z);
 
     // ...and a bright diagonal band that regularly sweeps from the top left to bottom right.
     float distance = (x + y * 0.6f - (shimmer.sweep * 9.0f - 8.0f)) / 2.0f;
     float sweep = 0.4f * expf(-distance * distance);
 
-    return clamp(SHIMMER_LEVEL * glow + sweep);
+    return anim_clamp(SHIMMER_LEVEL * glow + sweep);
 }
 
 
@@ -253,7 +206,7 @@ static void sparkle_draw_frame(void) {
             }
 
             // Combine so that the sparkle brightens the shimmer but never exceeds the maximum.
-            float background = powf(shimmer_level(x, y), GAMMA);
+            float background = powf(shimmer_level(x, y), ANIM_GAMMA);
             frame[y][x] = (1.0f - (1.0f - background) * (1.0f - sparkle)) * UINT16_MAX;
         }
     }

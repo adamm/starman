@@ -15,10 +15,12 @@
 */
 
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <driver/gpio.h>
 #include <driver/ledc.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <string.h>
 
 #include "config.h"
@@ -73,8 +75,6 @@ static const uint32_t freqs[] = {
     66976, 70959, 75178, 79649, 84385, 89402, 94719, 100351                             // 120..127
    };
 
-#define MAX_CHANNELS 4
-
 // Pulse width for every tone, in counts of the 13-bit LEDC timer (8192 = 100%).
 // 4096 is a 50% square wave; 2048 is a thinner, more NES-like 25% pulse.
 #define MUSIC_DUTY 4096
@@ -88,6 +88,16 @@ volatile const byte *score_cursor = 0;
 volatile bool music_playing = false;
 static bool volume_present = false;
 static bool (*callback_func)(uint32_t) = NULL;
+static void (*event_callback_func)(const music_event_t*) = NULL;
+
+// Waits are timed against the clock from the start of playback, so the time spent playing
+// notes doesn't slow the song down, and waits aren't rounded to a FreeRTOS tick (10 ms).
+#define MUSIC_MAX_LATE_US 100000 // Don't rush to catch up if we're later than this
+
+static esp_timer_handle_t wait_timer = NULL;
+static SemaphoreHandle_t wait_done = NULL;
+static int64_t next_event_time = 0;
+static music_chord_t chord;
 
 static void music_stepscore(void);
 static void music_stopscore(void);
@@ -144,7 +154,7 @@ static inline void music_test_chords(void) {
     }
 
     ESP_LOGD(TAG, "Music off");
-    for (int i = 0; i < MAX_CHANNELS; i++) {
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
         ledc_set_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel, 0);
         ledc_update_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel);
     }
@@ -156,10 +166,124 @@ void music_callback(bool (*callback)(uint32_t)) {
 }
 
 
+// The callback is run in the same task that's playing the music, so it must not block.
+void music_event_callback(void (*callback)(const music_event_t*)) {
+    event_callback_func = callback;
+}
+
+
+static void music_send_event(music_event_t* event) {
+    void (*callback)(const music_event_t*) = event_callback_func;
+
+    event->time_us = esp_timer_get_time();
+    if (callback != NULL)
+        callback(event);
+}
+
+
+static void music_wait_timer_callback(void* arg) {
+    xSemaphoreGive(wait_done);
+}
+
+
+static void music_wait(uint32_t ms) {
+    int64_t now = esp_timer_get_time();
+
+    next_event_time += (int64_t)ms * 1000;
+    if (now - next_event_time > MUSIC_MAX_LATE_US)
+        next_event_time = now;
+    if (next_event_time <= now)
+        return;
+
+    // A previous wait may have been abandoned if its task was deleted.
+    esp_timer_stop(wait_timer);
+    xSemaphoreTake(wait_done, 0);
+
+    esp_timer_start_once(wait_timer, next_event_time - now);
+
+    // The timer should always wake us first.  The timeout ensures that we can't be stuck if
+    // another task (such as the stage test) is also playing and restarted the timer.
+    xSemaphoreTake(wait_done, (next_event_time - now) / 1000 / portTICK_PERIOD_MS + 2);
+}
+
+
+// Read through a score, without playing it, to learn about the song.
+static void music_analyze_score(const byte* score, uint32_t start_time, music_song_t* song) {
+    uint16_t counts[128] = {0};
+    uint32_t total = 0;
+    const byte* ptr = score;
+
+    memset(song, 0, sizeof(music_song_t));
+
+    while (1) {
+        if (ptr == score + start_time)
+            song->start_ms = song->duration_ms;
+
+        byte cmd = *ptr++;
+        byte opcode = cmd & 0xf0;
+
+        if (cmd < 0x80) {
+            song->duration_ms += ((uint32_t)cmd << 8) | *ptr++;
+        }
+        else if (opcode == CMD_PLAYNOTE) {
+            byte note = *ptr++ & 0x7f;
+            if (volume_present)
+                ptr++;
+            if ((cmd & 0x0f) < MUSIC_MAX_CHANNELS) {
+                counts[note]++;
+                total++;
+            }
+        }
+        else if (opcode == CMD_STOP || opcode == CMD_RESTART) {
+            break;
+        }
+    }
+
+    if (total == 0)
+        return;
+
+    // The median divides the bass from the melody.
+    uint32_t seen = 0, melody_total = 0;
+    bool found_lowest = false, found_median = false;
+    for (uint8_t note = 0; note < 128; note++) {
+        if (counts[note] == 0)
+            continue;
+        if (!found_lowest) {
+            song->lowest = note;
+            found_lowest = true;
+        }
+        song->highest = note;
+        seen += counts[note];
+        if (!found_median && seen > total / 2) {
+            song->median = note;
+            found_median = true;
+        }
+        if (found_median)
+            melody_total += counts[note];
+    }
+
+    seen = 0;
+    bool found_melody_lowest = false;
+    for (uint8_t note = song->median; note < 128; note++) {
+        if (counts[note] == 0)
+            continue;
+        seen += counts[note];
+        if (!found_melody_lowest && seen > melody_total * 4 / 100) {
+            song->melody_lowest = note;
+            found_melody_lowest = true;
+        }
+        if (seen > melody_total * 96 / 100) {
+            song->melody_highest = note;
+            break;
+        }
+    }
+}
+
+
 static void music_playnote(byte chan, byte note) {
     uint32_t freq = freqs[note];
 
-    if (chan > MAX_CHANNELS)
+    if (chan >= MUSIC_MAX_CHANNELS)
         return;
 
     ESP_LOGD(TAG, "chan: %d\tnote: %s\tfreq: %d", chan, notes[note], freq);
@@ -170,7 +294,7 @@ static void music_playnote(byte chan, byte note) {
 
 
 static void music_stopnote(byte chan) {
-    if (chan > MAX_CHANNELS)
+    if (chan >= MUSIC_MAX_CHANNELS)
         return;
 
     // ESP_LOGD(TAG, "chan: %d\tstop", chan);
@@ -203,6 +327,12 @@ uint32_t music_playscore_at_time(const byte* score, uint32_t start_time) {
     // Mute on the amplifier is active-low
     gpio_set_level(MUSIC_AMP_MUTE_GPIO, 1);
 
+    music_event_t event = { .type = MUSIC_EVENT_START };
+    music_analyze_score((const byte*)score_start, start_time, &event.song);
+    music_send_event(&event);
+
+    chord.total = 0;
+    next_event_time = esp_timer_get_time();
     music_stepscore();  /* execute initial commands */
 
     // If the song stops early, return the current timestamp
@@ -230,6 +360,13 @@ static void music_stepscore(void) {
 
             ESP_LOGD(TAG, "wait: %d ms", duration);
 
+            // Everything played since the last wait began at the same moment.
+            if (chord.total > 0) {
+                music_event_t event = { .type = MUSIC_EVENT_CHORD, .chord = chord };
+                music_send_event(&event);
+                chord.total = 0;
+            }
+
             if (callback_func != NULL && music_playing) {
                 bool stop = callback_func((uint32_t)(score_cursor - score_start));
                 if (stop) {
@@ -238,7 +375,7 @@ static void music_stepscore(void) {
                 }
             }
 
-            vTaskDelay(duration / portTICK_PERIOD_MS);
+            music_wait(duration);
         }
         else {
             opcode = cmd & 0xf0;
@@ -253,6 +390,9 @@ static void music_stepscore(void) {
                     // TODO: find a way to implement volume, until then...
                     score_cursor++; // ... just ignore volume byte if present
                 }
+
+                if (chan < MUSIC_MAX_CHANNELS && chord.total < MUSIC_MAX_CHANNELS)
+                    chord.notes[chord.total++] = note;
 
                 // Note represented in score is offset by two octives above. Compensate.
                 note -= 12*2;
@@ -302,7 +442,7 @@ void music_settempo(uint8_t new_tempo) {
 
 static void music_stopscore(void) {
     gpio_set_level(MUSIC_AMP_MUTE_GPIO, 0);
-    for (int i = 0; i < MAX_CHANNELS; i++) {
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
         ledc_set_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel, 0);
         ledc_update_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel);
     }
@@ -355,7 +495,14 @@ void music_init(void) {
     gpio_set_level(MUSIC_CHANNEL_4_GPIO, 0);
     music_amp_mute();
 
-    ledc_timer = calloc(sizeof(ledc_timer_config_t), MAX_CHANNELS);
+    const esp_timer_create_args_t wait_timer_args = {
+        .callback = music_wait_timer_callback,
+        .name = "music-wait",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&wait_timer_args, &wait_timer));
+    wait_done = xSemaphoreCreateBinary();
+
+    ledc_timer = calloc(sizeof(ledc_timer_config_t), MUSIC_MAX_CHANNELS);
 
     ledc_timer[0].duty_resolution = LEDC_TIMER_13_BIT;
     ledc_timer[0].freq_hz = 2000;
@@ -381,12 +528,12 @@ void music_init(void) {
     ledc_timer[3].timer_num = LEDC_TIMER_3;
     ledc_timer[3].clk_cfg = LEDC_AUTO_CLK;
 
-    for (int i = 0; i < MAX_CHANNELS; i++) {
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
         esp_err_t err = ledc_timer_config(&ledc_timer[i]);
         ESP_LOGE(TAG, "ledc_timer_config[%d]: %d", i, err);
     }
 
-    ledc_channel = calloc(sizeof(ledc_channel_config_t), MAX_CHANNELS);
+    ledc_channel = calloc(sizeof(ledc_channel_config_t), MUSIC_MAX_CHANNELS);
 
     ledc_channel[0].channel = LEDC_CHANNEL_0;
     ledc_channel[0].duty = 0;
@@ -424,7 +571,7 @@ void music_init(void) {
     ledc_channel[3].timer_sel = LEDC_TIMER_3;
     ledc_channel[3].flags.output_invert = 0;
 
-    for (int i = 0; i < MAX_CHANNELS; i++) {
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
         esp_err_t err = ledc_channel_config(&ledc_channel[i]);
         ESP_LOGE(TAG, "ledc_channel_config[%d]: %d", i, err);
     }
@@ -434,7 +581,7 @@ void music_init(void) {
 
 
 void music_stop(void) {
-    for (int i = 0; i < MAX_CHANNELS; i++) {
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
         ledc_set_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel, 0);
         ledc_update_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel);
     }
