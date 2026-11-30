@@ -22,6 +22,9 @@
 
 struct display {
     uint8_t background[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
+    // Optional: when set, this is drawn instead of background, at the full 16-bits that
+    // the LED PWM driver supports.  Useful for smooth fades at low brightness.
+    const uint16_t (*background16)[DISPLAY_LIGHTS_WIDTH];
     uint8_t overlay[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
     uint8_t** text;
     uint16_t text_height;

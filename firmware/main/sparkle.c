@@ -18,6 +18,8 @@
 #include <freertos/task.h>
 #include <freertos/event_groups.h>
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,15 +31,36 @@
 #include "text.h"
 
 static const char *TAG = "starman-sparkle";
-static uint8_t sparkle_leds[SPARKLE_MAX_LEDS];
-static int16_t sparkle_state[SPARKLE_MAX_LEDS];
-static bool sparkle_direction[SPARKLE_MAX_LEDS];
-static int16_t sparkle_delay[SPARKLE_MAX_LEDS];
+
+// A single sparkle, which fades in and then out, centred on a random LED.
+typedef struct {
+    uint8_t x;
+    uint8_t y;
+    float level;    // 0 (off) to 1 (brightest)
+    bool rising;
+    float delay_ms; // Time to wait before starting to fade in
+} sparkle_t;
+
+// Progress through the shimmer.  These are wrapped so that they always remain small;
+// otherwise the animation becomes jerky as floats lose precision over days of idling.
+typedef struct {
+    float x;
+    float y;
+    float z;
+    float sweep;    // Seconds since the current sweep began
+} shimmer_t;
+
+static sparkle_t sparkles[SPARKLE_MAX_LEDS];
+static shimmer_t shimmer;
+static uint16_t frame[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
 static TaskHandle_t sparkle_task;
 static TaskHandle_t scroller_task;
 static display_t display;
 
 #define TASK_SHUTDOWN_SIGNAL 1
+
+#define SPARKLE_BALL_SIZE   9
+#define SPARKLE_BALL_CENTRE 4
 
 // static const uint8_t sparkle_1[3][3] = {
 //     {  25,  92,  25 },
@@ -63,7 +86,7 @@ static display_t display;
 //     {   0,   4,  16,  32,  16,   4,   0 },
 // };
 
-static const uint8_t sparkle_ball[9][9] = {
+static const uint8_t sparkle_ball[SPARKLE_BALL_SIZE][SPARKLE_BALL_SIZE] = {
     {   0,   0,   0,  22,  22,  22,   0,   0,   0 },
     {   0,   9,  49,  62,  76,  62,  49,   9,   0 },
     {   0,  49,  91, 120, 135, 120,  91,  49,   0 },
@@ -75,8 +98,171 @@ static const uint8_t sparkle_ball[9][9] = {
     {   0,   0,   0,  22,  22,  22,   0,   0,   0 },
 };
 
+// LED brightness is linear, but our eyes are not.
+#define GAMMA 2.2f
+
+// Number of noise grid points in each direction before the noise repeats (power of two)
+#define NOISE_PERIOD 256
+
+
+// Return a random value between 0 and 1
+static float random_unit(void) {
+    return random_value_within_int(10000) / 10000.0f;
+}
+
+
+static float clamp(float value) {
+    return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+}
+
+
+// Wrap a value that has moved at most one period out of range
+static float wrap(float value, float period) {
+    if (value >= period)
+        return value - period;
+    if (value < 0.0f)
+        return value + period;
+    return value;
+}
+
+
+static float lerp(float a, float b, float amount) {
+    return a + (b - a) * amount;
+}
+
+
+static float smoothstep(float value) {
+    return value * value * (3.0f - 2.0f * value);
+}
+
+
+// A repeatable pseudo-random value between 0 and 1 for each point on the noise grid
+static float noise_point(int32_t x, int32_t y, int32_t z) {
+    uint32_t n = (uint32_t)(x & (NOISE_PERIOD - 1)) * 374761393u
+               + (uint32_t)(y & (NOISE_PERIOD - 1)) * 668265263u
+               + (uint32_t)(z & (NOISE_PERIOD - 1)) * 2146249080u;
+    n = (n ^ (n >> 13)) * 1274126177u;
+    return (n ^ (n >> 16)) / (float)UINT32_MAX;
+}
+
+
+// 3D value noise: smoothly blend between random values at the surrounding 8 grid points
+static float noise(float x, float y, float z) {
+    int32_t ix = floorf(x);
+    int32_t iy = floorf(y);
+    int32_t iz = floorf(z);
+    float fx = smoothstep(x - ix);
+    float fy = smoothstep(y - iy);
+    float fz = smoothstep(z - iz);
+    float layer[2];
+
+    for (uint8_t i = 0; i < 2; i++) {
+        layer[i] = lerp(
+            lerp(noise_point(ix, iy,     iz + i), noise_point(ix + 1, iy,     iz + i), fx),
+            lerp(noise_point(ix, iy + 1, iz + i), noise_point(ix + 1, iy + 1, iz + i), fx),
+            fy);
+    }
+    return lerp(layer[0], layer[1], fz);
+}
+
+
+static void shimmer_advance(float seconds) {
+    shimmer.x = wrap(shimmer.x + seconds * 0.22f, NOISE_PERIOD);
+    shimmer.y = wrap(shimmer.y - seconds * 0.12f, NOISE_PERIOD);
+    shimmer.z = wrap(shimmer.z + seconds * 0.28f, NOISE_PERIOD);
+    shimmer.sweep = wrap(shimmer.sweep + seconds, SHIMMER_SWEEP_SECONDS);
+}
+
+
+// Return the brightness of the shimmer as it's perceived (0 to 1)
+static float shimmer_level(uint8_t x, uint8_t y) {
+    // A slowly drifting glow...
+    float glow = 0.12f + 0.62f * noise(x * 0.2f + shimmer.x, y * 0.2f + shimmer.y, shimmer.z);
+
+    // ...and a bright diagonal band that regularly sweeps from the top left to bottom right.
+    float distance = (x + y * 0.6f - (shimmer.sweep * 9.0f - 8.0f)) / 2.0f;
+    float sweep = 0.4f * expf(-distance * distance);
+
+    return clamp(SHIMMER_LEVEL * glow + sweep);
+}
+
+
+// Pick a random physical LED for the sparkle, so that none are wasted on
+// positions of the 16x16 display that have no LED.
+static void sparkle_place(sparkle_t* sparkle) {
+    do {
+        sparkle->x = random_value_within_int(DISPLAY_LIGHTS_WIDTH) % DISPLAY_LIGHTS_WIDTH;
+        sparkle->y = random_value_within_int(DISPLAY_LIGHTS_HEIGHT) % DISPLAY_LIGHTS_HEIGHT;
+    } while (LED_LUT[sparkle->y][sparkle->x] == 0);
+}
+
+
+static void sparkle_reset(sparkle_t* sparkle, float max_delay_ms) {
+    sparkle_place(sparkle);
+    sparkle->level = 0;
+    sparkle->rising = true;
+    // The random delay prevents all of the sparkles from pulsing in unison.
+    sparkle->delay_ms = random_unit() * max_delay_ms;
+}
+
+
+static void sparkle_advance(sparkle_t* sparkle, float ms) {
+    if (sparkle->delay_ms > 0) {
+        sparkle->delay_ms -= ms;
+        return;
+    }
+
+    if (sparkle->rising) {
+        sparkle->level += ms / SPARKLE_FADE_MS;
+        if (sparkle->level >= 1.0f) {
+            sparkle->level = 1.0f;
+            sparkle->rising = false;
+        }
+    }
+    else {
+        sparkle->level -= ms / SPARKLE_FADE_MS;
+        if (sparkle->level <= 0)
+            sparkle_reset(sparkle, SPARKLE_MAX_DELAY_MS);
+    }
+}
+
+
+// Return the linear brightness (0 to 1) that a sparkle contributes to an LED, which is
+// relative to the distance from the centre of the sparkle.
+static float sparkle_level(const sparkle_t* sparkle, uint8_t x, uint8_t y) {
+    int8_t sx = x - sparkle->x + SPARKLE_BALL_CENTRE;
+    int8_t sy = y - sparkle->y + SPARKLE_BALL_CENTRE;
+
+    if (sx < 0 || sy < 0 || sx >= SPARKLE_BALL_SIZE || sy >= SPARKLE_BALL_SIZE)
+        return 0;
+
+    return sparkle->level * sparkle_ball[sy][sx] / 255.0f;
+}
+
+
+static void sparkle_draw_frame(void) {
+    for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
+        for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
+            if (LED_LUT[y][x] == 0)
+                continue;
+
+            // Where sparkles overlap, only the brightest is drawn.
+            float sparkle = 0;
+            for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
+                sparkle = fmaxf(sparkle, sparkle_level(&sparkles[i], x, y));
+            }
+
+            // Combine so that the sparkle brightens the shimmer but never exceeds the maximum.
+            float background = powf(shimmer_level(x, y), GAMMA);
+            frame[y][x] = (1.0f - (1.0f - background) * (1.0f - sparkle)) * UINT16_MAX;
+        }
+    }
+}
+
+
 void sparkle_step() {
     uint32_t task_signal = 0;
+    int64_t last_time = esp_timer_get_time();
 
     while(1) {
         // Only stop sparkling when we get a signal to stop -- see "IMPORTANT" note below
@@ -86,74 +272,17 @@ void sparkle_step() {
             return; // ...probably redundant but looks proper
         }
 
-        memset(display.background, 25, DISPLAY_LIGHTS_TOTAL_AREA);
+        // Use the actual elapsed time so that the speed is independent of the frame rate.
+        int64_t now = esp_timer_get_time();
+        float ms = fminf((now - last_time) / 1000.0f, SPARKLE_MAX_FRAME_MS);
+        last_time = now;
+
+        shimmer_advance(ms / 1000.0f);
         for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
-            // Go through each of the active sparkle LEDs, and use 
-            // sparkle_state to identify how "bright" the sparkle is.
-            // If sparkle_direction is true, increase the sparkle_state
-            // "brightness" up to SPARKLE_MAX_STATE, then reverse the
-            // direction.  When sparkle_state is zero, pick a new LED at
-            // random and restart the process.
-
-            sparkle_delay[i] -= SPARKLE_RATE_MS;
-            if (sparkle_delay[i] > 0)
-                continue;
-
-            if (sparkle_direction[i] == true) {
-                sparkle_state[i] += SPARKLE_STEP;
-                // ESP_LOGI(TAG, "sparkle %d (led: %d) getting bigger: %d", i, sparkle_leds[i], sparkle_state[i]);
-            }
-            else {
-                sparkle_state[i] -= SPARKLE_STEP;
-                // ESP_LOGI(TAG, "sparkle %d (led: %d) getting smaller: %d", i, sparkle_leds[i], sparkle_state[i]);
-            }
-
-            if (sparkle_state[i] >= SPARKLE_MAX_STATE) {
-                sparkle_state[i] = SPARKLE_MAX_STATE;
-                sparkle_direction[i] = false;
-            }
-
-            if (sparkle_state[i] <= 0) {
-                sparkle_state[i] = 0;
-                sparkle_leds[i] = random_value_within_int(DISPLAY_LIGHTS_TOTAL_AREA);
-                // sparkle_delay[i] = random_value_within_int(2000);
-                sparkle_delay[i] = 0;
-                sparkle_direction[i] = true;
-            }
-
-            int8_t x = sparkle_leds[i] / DISPLAY_LIGHTS_WIDTH;
-            int8_t y = sparkle_leds[i] % DISPLAY_LIGHTS_WIDTH;
-
-            // ESP_LOGI(TAG, "(%d, %d) = %x", x, y, sparkle_state[i]);
-            // display.background[y][x] = sparkle_state[i];
-
-            // Use sparkle_state to identify adjacent LEDs. Set their
-            // brightness relative to the distance from the centre of the
-            // sparkle.
-
-            // FIXME: This is pretty inefficient -- figure out the algorithm properly :)
-
-            for (int8_t sy = 0; sy < 9; sy++) {
-                for (int8_t sx = 0; sx < 9; sx++) {
-                    int8_t dx = sx - 5;
-                    int8_t dy = sy - 5;
-                    if ((y+dy < 0) || (x+dx < 0) || (y+dy > DISPLAY_LIGHTS_WIDTH) || (x+dx > DISPLAY_LIGHTS_HEIGHT)) {
-                        continue;
-                    }
-
-                    // Reduce the sparkle brightness proprotational to the current state
-                    uint16_t px = sparkle_state[i] * sparkle_ball[sy][sx] / SPARKLE_MAX_STATE;
-                    
-                    // Only draw the sparkle ball pixel if the current pixel is darker
-                    if (px > display.background[y+dy][x+dx]) {
-                        // ESP_LOGI(TAG, "ball(%d) xy(%d,%d) sxy(%d,%d) dxy(%d,%d) xdxy(%d,%d) state(%d) ball(%d) px(%d) -> fb(%d)", i, x, y, sx, sy, dx, dy, x+dx, dx+dy, sparkle_state[i], sparkle_1[sy][sx], px, display.background[y+sy][x+sx]);
-                        display.background[y+dy][x+dx] = px;
-                    }
-                }
-            }
+            sparkle_advance(&sparkles[i], ms);
         }
 
-        // ESP_LOG_BUFFER_HEX(TAG, display.background, DISPLAY_LIGHTS_TOTAL_AREA);
+        sparkle_draw_frame();
         display_update_leds(&display);
 
         vTaskDelay(SPARKLE_RATE_MS / portTICK_RATE_MS);
@@ -183,13 +312,16 @@ void sparkle_start(void) {
 
     display_reset(&display);
 
-    // Seed the sparkle pattern by selecting random LEDs, each of which have
-    // a random state, and moving in a random direction.
+    display.background16 = frame;
+
+    // Start the shimmer somewhere random so that it's different each time.
+    shimmer.x = random_unit() * (NOISE_PERIOD - 1);
+    shimmer.y = random_unit() * (NOISE_PERIOD - 1);
+    shimmer.z = random_unit() * (NOISE_PERIOD - 1);
+    shimmer.sweep = 0;
+
     for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
-        sparkle_leds[i] = random_value_within_int(DISPLAY_LIGHTS_TOTAL_AREA);
-        sparkle_state[i] = 0;
-        sparkle_direction[i] = true;
-        sparkle_delay[i] = i * 150;
+        sparkle_reset(&sparkles[i], SPARKLE_MAX_START_MS);
     }
 
     // DEBUG: swap commented lines to debug light orientation.

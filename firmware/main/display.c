@@ -45,7 +45,10 @@ void display_update_leds(display_t* display) {
             if (LED_LUT[y][x] > 0) {
                 // The pattern range is 8-bits, but the LED PWM driver supports 16-bits of brightnesses.
                 // Until the pattern is expanded to 16-bits, just multiply the pattern value by 256.
-                if (display->background[y][x] > 0) {
+                if (display->background16 != NULL) {
+                    display_out[LED_LUT[y][x]-1] = display->background16[y][x];
+                }
+                else if (display->background[y][x] > 0) {
                     display_out[LED_LUT[y][x]-1] = display->background[y][x] * 256;
                 }
                 if (display->overlay[y][x] > 0) {

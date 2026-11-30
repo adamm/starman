@@ -38,12 +38,15 @@
 #define GOL_GRID_OFFSET_X 4
 #define GOL_GRID_TOTAL_AREA (GOL_GRID_HEIGHT * GOL_GRID_WIDTH)
 
-// When the game isn't playing, the star sparkles
-#define SPARKLE_MAX_LEDS     10
-#define SPARKLE_MAX_STATE   100
-#define SPARKLE_STEP          4
-#define SPARKLE_STEPS        64
-#define SPARKLE_RATE_MS      50
+// When the game isn't playing, the star sparkles over a shimmering background
+#define SPARKLE_MAX_LEDS          6
+#define SPARKLE_FADE_MS        1250 // Time to fade in; it takes the same time to fade out
+#define SPARKLE_MAX_START_MS   3500 // Longest random delay before the first sparkle
+#define SPARKLE_MAX_DELAY_MS   2000 // Longest random delay between sparkles
+#define SPARKLE_RATE_MS          30
+#define SPARKLE_MAX_FRAME_MS    100 // Don't jump ahead further than this after a late frame
+#define SHIMMER_LEVEL         0.75f // 0 (sweep and sparkles only) to 1 (brightest)
+#define SHIMMER_SWEEP_SECONDS  5.6f // Time between diagonal sweeps
 
 // Game logic defaults
 #define GAME_START_LIVES      3
