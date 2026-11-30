@@ -46,7 +46,7 @@ static const char *TAG = "starman";
 
   - Press the button to start the game.
   - Start the game with three lives at level 1 (overworld).  If you lose all lives, it's game over.
-  - There is a 50% chance you will complete each level.  If you do, you move onto next level.  If not, you die and need to retry.
+  - There is a 65% chance you will complete each level.  If you do, you move onto next level.  If not, you die and need to retry.
     - Death can occur randomly within the level.
     - Press the button again to start the next level, or retry the same level.
   - There is a 40% chance you'll get a star.
