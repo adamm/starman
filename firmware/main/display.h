@@ -17,6 +17,7 @@
 #ifndef DISPLAY_H
 #define DISPLAY_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "config.h"
@@ -30,6 +31,10 @@ struct display {
     uint8_t** text;
     uint16_t text_height;
     uint16_t text_width;
+    // Optional: only draw the text's letters, so that what's behind them still shows
+    bool text_transparent;
+    // Optional: when set, how bright the letters are (as 16-bit PWM)
+    uint16_t text_brightness;
     uint8_t grid[GOL_GRID_HEIGHT][GOL_GRID_WIDTH];
 } typedef display_t;
 

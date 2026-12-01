@@ -754,6 +754,8 @@ static float embers_text_next;
 
 static void embers_begin(void) {
     text_write_string(&display, "  GAME OVER");
+    display.text_transparent = true;
+    display.text_brightness = UINT16_MAX;
     embers_text_next = EMBERS_TEXT_SCROLL_SECONDS;
 }
 
