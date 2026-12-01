@@ -34,7 +34,7 @@ void text_scroll(display_t* display) {
     uint8_t temp = 0;
     for (uint8_t y = 0; y < FONT.char_height; y++) {
         temp = display->text[y][0];
-        for (uint8_t x = 0; x < display->text_width - 1; x++) {
+        for (uint16_t x = 0; x < display->text_width - 1; x++) {
             display->text[y][x] = display->text[y][x + 1];
         }
         display->text[y][display->text_width - 1] = temp;
@@ -42,7 +42,7 @@ void text_scroll(display_t* display) {
 }
 
 
-void text_draw_char(display_t* display, uint8_t x, uint8_t y, char chr) {
+void text_draw_char(display_t* display, uint16_t x, uint8_t y, char chr) {
     // Draw the character into the display at (x,y)
     const unsigned char* ptr = FONT.pixel_data;
     uint8_t ord = (uint8_t) chr;

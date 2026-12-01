@@ -16,7 +16,7 @@
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <freertos/event_groups.h>
+#include <freertos/semphr.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <math.h>
@@ -54,11 +54,18 @@ typedef struct {
 static sparkle_t sparkles[SPARKLE_MAX_LEDS];
 static shimmer_t shimmer;
 static uint16_t frame[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
-static TaskHandle_t sparkle_task;
-static TaskHandle_t scroller_task;
 static display_t display;
+static char* pending_text = NULL; // Waiting to be scrolled
+static uint32_t text_steps;       // Remaining until the text has gone past
+static float text_delay_ms;       // Time until the next step
+static bool running = false;
 
-#define TASK_SHUTDOWN_SIGNAL 1
+// Guards everything above
+static SemaphoreHandle_t sparkle_lock = NULL;
+static TaskHandle_t sparkle_task = NULL;
+
+#define SPARKLE_TEXT_RATE_MS     70 // Time between each step of scrolling text
+#define SPARKLE_TEXT_EXTRA_STEPS 100
 
 #define SPARKLE_BALL_SIZE   9
 #define SPARKLE_BALL_CENTRE 4
@@ -213,32 +220,65 @@ static void sparkle_draw_frame(void) {
 }
 
 
-void sparkle_step() {
-    uint32_t task_signal = 0;
-    int64_t last_time = esp_timer_get_time();
+// Scroll the text along, clearing it once it's gone past.  Beginning new text replaces the old.
+static void text_advance(float ms) {
+    if (pending_text != NULL) {
+        text_write_string(&display, pending_text);
+        free(pending_text);
+        pending_text = NULL;
 
-    while(1) {
-        // Only stop sparkling when we get a signal to stop -- see "IMPORTANT" note below
-        xTaskNotifyWait(0, ULONG_MAX, &task_signal, 0);
-        if (task_signal & TASK_SHUTDOWN_SIGNAL) {
-            vTaskDelete(NULL);
-            return; // ...probably redundant but looks proper
+        text_steps = display.text_width + SPARKLE_TEXT_EXTRA_STEPS;
+        text_delay_ms = SPARKLE_TEXT_RATE_MS;
+    }
+
+    if (display.text == NULL)
+        return;
+
+    text_delay_ms -= ms;
+    while (text_delay_ms <= 0) {
+        text_delay_ms += SPARKLE_TEXT_RATE_MS;
+        if (text_steps-- == 0) {
+            text_clear_string(&display);
+            return;
         }
+        text_scroll(&display);
+    }
+}
 
-        // Use the actual elapsed time so that the speed is independent of the frame rate.
-        int64_t now = esp_timer_get_time();
-        float ms = fminf((now - last_time) / 1000.0f, SPARKLE_MAX_FRAME_MS);
-        last_time = now;
 
-        shimmer_advance(ms / 1000.0f);
-        for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
-            sparkle_advance(&sparkles[i], ms);
+static void sparkle_step(void* arg) {
+    int64_t last_time = 0;
+
+    while (1) {
+        bool drawn = false;
+
+        xSemaphoreTake(sparkle_lock, portMAX_DELAY);
+        if (running) {
+            // Use the actual elapsed time so that the speed is independent of the frame rate.
+            int64_t now = esp_timer_get_time();
+            float ms = fminf((now - last_time) / 1000.0f, SPARKLE_MAX_FRAME_MS);
+            last_time = now;
+
+            shimmer_advance(ms / 1000.0f);
+            for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
+                sparkle_advance(&sparkles[i], ms);
+            }
+            text_advance(ms);
+
+            sparkle_draw_frame();
+            display_update_leds(&display);
+            drawn = true;
         }
+        xSemaphoreGive(sparkle_lock);
 
-        sparkle_draw_frame();
-        display_update_leds(&display);
-
-        vTaskDelay(SPARKLE_RATE_MS / portTICK_RATE_MS);
+        if (drawn) {
+            vTaskDelay(SPARKLE_RATE_MS / portTICK_RATE_MS);
+        }
+        else {
+            // Sleep until sparkling starts
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            last_time = esp_timer_get_time();
+        }
     }
 }
 
@@ -255,72 +295,67 @@ void debug_step() {
 }
 
 
-display_t* sparkle_get_display(void) {
-    return &display;
-}
-
-
+// Start sparkling, which also lets something else take over the display.
 void sparkle_start(void) {
-    ESP_LOGI(TAG, "Start sparkle thread");
+    // DEBUG: uncomment to debug light orientation, instead of sparkling.
+    // buttons_play_callback(debug_step); return;
 
-    display_reset(&display);
+    xSemaphoreTake(sparkle_lock, portMAX_DELAY);
+    if (!running) {
+        ESP_LOGI(TAG, "Start sparkling");
 
-    display.background16 = frame;
+        display_reset(&display);
+        display.background16 = frame;
 
-    // Start the shimmer somewhere random so that it's different each time.
-    shimmer.x = random_unit() * (NOISE_PERIOD - 1);
-    shimmer.y = random_unit() * (NOISE_PERIOD - 1);
-    shimmer.z = random_unit() * (NOISE_PERIOD - 1);
-    shimmer.sweep = 0;
+        // Start the shimmer somewhere random so that it's different each time.
+        shimmer.x = random_unit() * (NOISE_PERIOD - 1);
+        shimmer.y = random_unit() * (NOISE_PERIOD - 1);
+        shimmer.z = random_unit() * (NOISE_PERIOD - 1);
+        shimmer.sweep = 0;
 
-    for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
-        sparkle_reset(&sparkles[i], SPARKLE_MAX_START_MS);
+        for (uint8_t i = 0; i < SPARKLE_MAX_LEDS; i++) {
+            sparkle_reset(&sparkles[i], SPARKLE_MAX_START_MS);
+        }
+
+        running = true;
     }
+    xSemaphoreGive(sparkle_lock);
 
-    // DEBUG: swap commented lines to debug light orientation.
+    xTaskNotifyGive(sparkle_task);
+}
+
+
+// Stop sparkling so that the caller can take over the display; nothing more is drawn once this
+// returns.  Returns false if something else (game, theme select, OTA) has already taken over, in
+// which case the caller must leave the display alone, and not call sparkle_start().
+bool sparkle_stop(void) {
+    xSemaphoreTake(sparkle_lock, portMAX_DELAY);
+    bool stopped = running;
+    running = false;
+    xSemaphoreGive(sparkle_lock);
+
+    if (stopped)
+        ESP_LOGI(TAG, "Stop sparkling");
+    else
+        ESP_LOGD(TAG, "The display is already in use");
+    return stopped;
+}
+
+
+// Scroll a message past.  If we're not sparkling, it waits until we are.
+void sparkle_scroll_string(const char* string) {
+    char* copy = strdup(string);
+
+    xSemaphoreTake(sparkle_lock, portMAX_DELAY);
+    free(pending_text);
+    pending_text = copy;
+    xSemaphoreGive(sparkle_lock);
+}
+
+
+void sparkle_init(void) {
+    sparkle_lock = xSemaphoreCreateMutex();
     xTaskCreate(sparkle_step, "sparkle", 8192*3, NULL, 0, &sparkle_task);
-    // buttons_play_callback(debug_step);
-}
 
-
-void sparkle_stop(void) {
-    ESP_LOGI(TAG, "Stop sparkle thread");
-
-    // IMPORTANT: We cannot kill the sparkle_task if it's in the process of
-    // running display_update_leds(&display).  This results in a deadlock
-    // becuase the thread could be stopped before it has a chance to free the
-    // semaphore led1642gw_lock in display.c.
-    if (sparkle_task != NULL) {
-        xTaskNotify(sparkle_task, TASK_SHUTDOWN_SIGNAL, eSetValueWithOverwrite);
-        sparkle_task = NULL;
-    }
-
-    if (scroller_task != NULL) {
-        vTaskDelete(scroller_task);
-        scroller_task = NULL;
-    }
-}
-
-
-void sparkle_scroll_step() {
-    TickType_t delay = 75;
-    uint32_t total_steps = display.text_width + 100;
-    uint32_t steps = 0;
-
-    while(steps++ < total_steps) {
-        text_scroll(&display);
-        vTaskDelay(delay / portTICK_RATE_MS);
-    }
-
-    // Keep the display object intact; only clear the text portion.
-    text_clear_string(&display);
-    scroller_task = NULL;
-    vTaskDelete(NULL);
-}
-
-
-
-void sparkle_scroll_string(char* string) {
-    text_write_string(&display, string); // Inform the user what the IP address is.
-    xTaskCreate(sparkle_scroll_step, "text", 8192, NULL, 0, &scroller_task);
+    ESP_LOGI(TAG, "Init success");
 }

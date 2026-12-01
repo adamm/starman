@@ -26,6 +26,7 @@
 #define MIN(x,y) ((x)<(y)?(x):(y))
 #define MAX(x,y) ((x)>(y)?(x):(y))
 
+int util_compare_versions(const char* a, const char* b, size_t max_len);
 void util_delay(uint32_t);
 char* util_get_mac_addr(void);
 

@@ -98,12 +98,6 @@ bool game_smb_step_sequence(uint32_t time) {
 
 
 void game_smb_start(void) {
-    // Ignore subsequent play_game() calls if game is already playing
-    if (playing == false)
-        playing = true;
-    else
-        return;
-
     const theme_t* active_theme = themes[config_theme].theme;
 
     ESP_LOGI(TAG, "game_smb_start() started");
@@ -117,9 +111,6 @@ void game_smb_start(void) {
         player_gets_warning = random_bool_under_percent(GAME_WARNING_PERCENT);
     player_gets_ending = random_bool_under_percent(GAME_ENDING_PERCENT);
     player_dies = random_bool_under_percent(GAME_DIE_PERCENT);
-
-    // Stop sparkling becuase we're about to play some music/lights!
-    sparkle_stop();
 
     // If the user gets a 1up, star, interrupt the music at random point and contunue when sound effect is done
     // If the user dies, interrupt the music at a random point and stop when sound effect is done
@@ -151,7 +142,6 @@ void game_smb_start(void) {
         // We shouldn't get here.  Reset!
         level = 1;
         lives = GAME_START_LIVES;
-        playing = false;
         game_smb_start();
         return;
     }
@@ -318,9 +308,6 @@ void game_smb_start(void) {
     patterns_stop();
 
     ESP_LOGI(TAG, "Done!");
-    playing = false;
-
-    sparkle_start();
 }
 
 
@@ -346,22 +333,14 @@ bool game_loz_step_sequence(uint32_t time) {
 
 
 void game_loz_start(void) {
-    // Ignore subsequent play_game() calls if game is already playing
-    if (playing == false)
-        playing = true;
-    else
-        return;
-
     ESP_LOGI(TAG, "game_loz_start() started");
 
     music_amp_unmute();
 
+    reset_player_fate();
     player_finds_secret = random_bool_under_percent(GAME_1UP_PERCENT);
     player_gets_ending = random_bool_under_percent(GAME_ENDING_PERCENT);
     player_dies = random_bool_under_percent(GAME_DIE_PERCENT);
-
-    // Stop sparkling becuase we're about to play some music/lights!
-    sparkle_stop();
 
     const theme_t* level_stage = themes_load_stage("LOZ", STAGE_death);
 
@@ -381,7 +360,6 @@ void game_loz_start(void) {
         // We shouldn't get here.  Reset!
         level = 1;
         lives = GAME_START_LIVES;
-        playing = false;
         game_loz_start();
         return;
     }
@@ -514,17 +492,23 @@ void game_loz_start(void) {
     patterns_stop();
 
     ESP_LOGI(TAG, "Done!");
-    playing = false;
-
-    sparkle_start();
 }
 
 
 void game_start(void) {
+    // Stop sparkling because we're about to play some music/lights!  If the display is already in
+    // use, then ignore this, as a game is already playing, or a theme is being selected, etc.
+    if (!sparkle_stop())
+        return;
+    playing = true;
+
     // Specify the theme-specific game_step() routine as defined in themes.h to
     // be called on each musical note change
     music_callback(themes[config_theme].game_step);
 
     // Start the theme-specific game_start() routine as defined in themes.h
     themes[config_theme].game_start();
+
+    playing = false;
+    sparkle_start();
 }

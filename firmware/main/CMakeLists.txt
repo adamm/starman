@@ -18,7 +18,6 @@ idf_component_register(SRCS
                     "random.c"
                     "sparkle.c"
                     "storage.c"
-                    "test.c"
                     "text.c"
                     "themes.c"
                     "util.c"

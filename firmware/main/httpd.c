@@ -28,7 +28,6 @@
 #include "game.h"
 #include "storage.h"
 #include "sparkle.h"
-#include "test.h"
 #include "themes.h"
 #include "util.h"
 
@@ -70,16 +69,23 @@ static void reset_task() {
 }
 
 
+// Read the body of a request into a zeroed buffer, always leaving it terminated
 static esp_err_t post_handler(httpd_req_t *req, char* content, size_t len) {
-    size_t recv_size = MIN(req->content_len, len);
+    size_t recv_size = MIN(req->content_len, len - 1);
+    size_t received = 0;
 
     ESP_LOGI(TAG, "recv_size: %d", recv_size);
-
-    int ret = httpd_req_recv(req, content, recv_size);
-    if (ret <= 0) {  /* 0 return value indicates connection closed */
+    if (recv_size == 0)
         return ESP_FAIL;
+
+    while (received < recv_size) {
+        int ret = httpd_req_recv(req, content + received, recv_size - received);
+        if (ret <= 0) {  /* 0 return value indicates connection closed */
+            return ESP_FAIL;
+        }
+        received += ret;
     }
-    ESP_LOGI(TAG, "bytes read: %d", ret);
+    ESP_LOGI(TAG, "bytes read: %d", received);
     return ESP_OK;
 }
 
@@ -171,29 +177,6 @@ esp_err_t httpd_get_handler(httpd_req_t *req) {
 
         // Delay the reset to allow the HTTP response to complete
         xTaskCreate(reset_task, "reset", 2048, NULL, 5, &http_task);
-    }
-    // To test music playback of a specific track, specify /test/$(theme)/$(stage_num)
-    // See the bottom of themes.h for the list of themes, and specify stage by number.
-    // For example, call "/test/SMW/8" to play the starman stage from the SMW theme.
-    else if (strncmp(req->uri, "/test/", 6) == 0) {
-        char uri[80] = {0};
-        const char slash[] = "/";
-        const char* response = "OK";
-
-        strcpy(uri, req->uri);
-        strtok(uri, slash);
-        char* theme = strtok(NULL, slash);
-        char* stage_str = strtok(NULL, slash);
-        int stage_num = atoi(stage_str);
-
-        ESP_LOGI(TAG, "test / %s / %d", theme, stage_num);
-        test_play_stage(theme, stage_num);
-
-        // FIXME: Return an error here if the theme or stage_num is invalid.
-        // This info won't be known until start_test_stage()'s stage pointer is null or not.
-        httpd_resp_set_status(req, "200 OK");
-        httpd_resp_set_type(req, "test/plain");
-        httpd_resp_send(req, response, strlen(response));
     }
     else if (strcmp(req->uri, "/theme") == 0) {
         char* json = calloc(200, sizeof(char));
@@ -291,7 +274,7 @@ esp_err_t httpd_post_handler(httpd_req_t *req) {
         char* text_str = calloc(text_maxlen, sizeof(char));
         esp_err_t err;
 
-        // XXX: Only allow pushed text to display during the sparkle routine.
+        // Pushed text is only displayed during the sparkle routine, or once it next starts.
 
         err = post_handler(req, text_str, text_maxlen);
         ESP_LOGI(TAG, "Got value for /text: %s", text_str);
@@ -319,7 +302,7 @@ esp_err_t httpd_post_handler(httpd_req_t *req) {
 
             value = strtoimax(value_str, NULL, base);
 
-            if (value < TOTAL_THEMES_AVAILABLE) {
+            if (0 <= value && value < TOTAL_THEMES_AVAILABLE) {
                 config_set_theme((uint8_t)value);
             }
             else {

@@ -195,14 +195,13 @@ static void music_wait(uint32_t ms) {
     if (next_event_time <= now)
         return;
 
-    // A previous wait may have been abandoned if its task was deleted.
+    // Ensure that nothing is left over from the previous wait.
     esp_timer_stop(wait_timer);
     xSemaphoreTake(wait_done, 0);
 
     esp_timer_start_once(wait_timer, next_event_time - now);
 
-    // The timer should always wake us first.  The timeout ensures that we can't be stuck if
-    // another task (such as the stage test) is also playing and restarted the timer.
+    // The timer should always wake us first.  The timeout ensures that we can't be stuck.
     xSemaphoreTake(wait_done, (next_event_time - now) / 1000 / portTICK_PERIOD_MS + 2);
 }
 

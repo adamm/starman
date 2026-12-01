@@ -20,7 +20,7 @@
 #define CONFIG_IMPORT
 
 #include "storage.h"
-#include "util.h"
+#include "themes.h"
 
 #include "config.h"
 
@@ -28,7 +28,7 @@ static const char *TAG = "starman-config";
 
 
 void config_set_firmware_track(char* value) {
-    strncpy(config_firmware_track, value, MIN(strlen(value), CONFIG_FIRMWARE_TRACK_MAXLEN));
+    strlcpy(config_firmware_track, value, sizeof(config_firmware_track));
     storage_set_str(STORAGE_FIRMWARE_TRACK_KEY, value);
 }
 
@@ -70,4 +70,10 @@ void config_init() {
 
     err = storage_get_uint8(STORAGE_THEME_KEY, &config_theme);
     ESP_LOGW(TAG, "%s: %d (%d err)", STORAGE_THEME_KEY, config_theme, err);
+
+    // The theme may not exist, such as after changing to a firmware track with fewer themes.
+    if (config_theme >= TOTAL_THEMES_AVAILABLE) {
+        ESP_LOGW(TAG, "Theme %d doesn't exist; using the first theme instead", config_theme);
+        config_theme = 0;
+    }
 }

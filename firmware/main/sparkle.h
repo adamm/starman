@@ -17,8 +17,11 @@
 #ifndef SPARKLE_H
 #define SPARKLE_H
 
+#include <stdbool.h>
+
+void sparkle_init(void);
 void sparkle_start(void);
-void sparkle_stop(void);
-void sparkle_scroll_string(char* string);
+bool sparkle_stop(void);
+void sparkle_scroll_string(const char* string);
 
 #endif

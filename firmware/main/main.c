@@ -40,6 +40,7 @@
 #include "util.h"
 
 static const char *TAG = "starman";
+static TaskHandle_t connected_task = NULL;
 
 /*
   HOW TO PLAY:
@@ -68,25 +69,40 @@ void monitoring_task(void *pvParameter)
 }
 
 
+// This is separate from the wifi manager's task, as it may wait for a game to finish before an
+// upgrade, and the wifi manager needs to keep handling events in the meantime.
+static void connected_task_run(void *pvParameter)
+{
+    esp_ip4_addr_t ip;
+
+    for(;;){
+        // Sleep until we get an IP address.  We may get another before we're done with the last.
+        xTaskNotifyWait(0, 0, &ip.addr, portMAX_DELAY);
+
+        // Transform IP to human readable string, preceeded by 4 spaces
+        // This makes it easier to see as it scrolls by during the sparkle routine
+        char ip_str[21] = {0};
+        memset(ip_str, ' ', 4);
+        esp_ip4addr_ntoa(&ip, ip_str+4, IP4ADDR_STRLEN_MAX);
+
+        ESP_LOGI(TAG, "Our IP address is %s!", ip_str);
+
+        ota_init();
+        ota_upgrade(); // Combines checking if an upgrade exists, downloading, and installing it.
+
+        // If OTA update is successful, starman will reboot with the new firmware version.
+        // Otherwise, it will scroll the current IP, and begin the normal game process.
+
+        // Leaving a little space infront of the IP address makes it easier to read when scrolling.
+        sparkle_scroll_string(ip_str);
+    }
+}
+
+
 void wifi_connected(void *pvParameter) {
     ip_event_got_ip_t* param = (ip_event_got_ip_t*)pvParameter;
 
-    // Transform IP to human readable string, preceeded by 4 spaces
-    // This makes it easier to see as it scrolls by during the sparkle routine
-    char ip_str[21] = {0};
-    memset(ip_str, ' ', 4);
-    esp_ip4addr_ntoa(&param->ip_info.ip, ip_str+4, IP4ADDR_STRLEN_MAX);
-
-    ESP_LOGI(TAG, "Our IP address is %s!", ip_str);
-
-    ota_init();
-    ota_upgrade(); // Combines checking if an upgrade exists, downloading, and installing it.
-
-    // If OTA update is successful, starman will reboot with the new firmware version.
-    // Otherwise, it will scroll the current IP, and begin the normal game process.
-
-    // Leaving a little space infront of the IP address makes it easier to read when scrolling.
-    sparkle_scroll_string(ip_str);
+    xTaskNotify(connected_task, param->ip_info.ip.addr, eSetValueWithOverwrite);
 }
 
 
@@ -102,6 +118,7 @@ void app_main(void) {
     patterns_init();
     music_init();
     random_init();
+    sparkle_init();
 
     // Execute the start game function when the play button is pressed or /play is accessed
     buttons_play_callback(game_start);
@@ -116,6 +133,9 @@ void app_main(void) {
 
     // Wifi is last as it can take a few moments -- this way the sparkle and
     // game can begin even without wifi being ready.
+    // The task that it wakes is a lower priority than playing music and drawing patterns, so that
+    // checking for an upgrade doesn't disrupt a game.
+    xTaskCreate(connected_task_run, "connected", 8192, NULL, 2, &connected_task);
     wifi_manager_start();
     wifi_manager_set_callback(WM_EVENT_STA_GOT_IP, &wifi_connected);
     http_app_set_handler_hook(HTTP_GET, &httpd_get_handler);

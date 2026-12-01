@@ -14,15 +14,58 @@
    limitations under the License.
 */
 
+#include <ctype.h>
 #include <esp_log.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <string.h>
 
 #include "util.h"
 
 static const char *TAG = "starman-util";
 static char mac_str[20] = {0};
+
+
+// Compare versions from "git describe", such as v2.1.3-8-gaae9380.  Like strncmp(), but runs of
+// digits are compared as numbers, so that v2.1.3-10 is newer than v2.1.3-9.
+int util_compare_versions(const char* a, const char* b, size_t max_len) {
+    size_t i = 0, j = 0;
+
+    while (i < max_len && j < max_len && a[i] != 0 && b[j] != 0) {
+        if (isdigit((unsigned char)a[i]) && isdigit((unsigned char)b[j])) {
+            while (i < max_len && a[i] == '0')
+                i++;
+            while (j < max_len && b[j] == '0')
+                j++;
+
+            size_t a_start = i, b_start = j;
+            while (i < max_len && isdigit((unsigned char)a[i]))
+                i++;
+            while (j < max_len && isdigit((unsigned char)b[j]))
+                j++;
+
+            // Without leading zeros, a number with more digits is always larger.
+            if (i - a_start != j - b_start)
+                return (i - a_start > j - b_start) ? 1 : -1;
+
+            int result = memcmp(a + a_start, b + b_start, i - a_start);
+            if (result != 0)
+                return result;
+        }
+        else {
+            if (a[i] != b[j])
+                return (unsigned char)a[i] - (unsigned char)b[j];
+            i++;
+            j++;
+        }
+    }
+
+    // One is the start of the other, so the longer one is newer.
+    bool a_remains = (i < max_len && a[i] != 0);
+    bool b_remains = (j < max_len && b[j] != 0);
+    return a_remains - b_remains;
+}
 
 
 void util_delay(uint32_t ms) {

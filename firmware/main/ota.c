@@ -26,7 +26,6 @@
 #include <math.h>
 #include <string.h>
 
-#include "buttons.h"
 #include "config.h"
 #include "display.h"
 #include "music.h"
@@ -60,7 +59,7 @@ static esp_err_t validate_image_header(esp_app_desc_t *new_app_info, char* serve
 
     ESP_LOGI(TAG, "Server firmware version: %s (%s)", new_app_info->version, server_track);
 
-    compVersion = memcmp(new_app_info->version, running_app_info.version, sizeof(new_app_info->version));
+    compVersion = util_compare_versions(new_app_info->version, running_app_info.version, sizeof(new_app_info->version));
 
     if (compVersion == 0) {
         ESP_LOGW(TAG, "Current device version is the same as the firmware server. Nothing to update.");
@@ -158,10 +157,13 @@ uint8_t ota_init(void) {
 
 uint8_t ota_upgrade(void) {
     char firmware_url[50] = {0};
-    char* firmware_track = config_firmware_track;
-    char* device_track = calloc(10, sizeof(char));
+    char firmware_track[CONFIG_FIRMWARE_TRACK_MAXLEN] = {0};
+    char device_track[CONFIG_FIRMWARE_TRACK_MAXLEN] = {0};
     size_t device_track_len;
     esp_err_t err;
+
+    // Use a copy, as the track could be changed while we're waiting to upgrade.
+    strlcpy(firmware_track, config_firmware_track, sizeof(firmware_track));
 
     err = storage_get_str(STORAGE_DEVICE_TRACK_KEY, device_track, &device_track_len);
     if (err != 0 || device_track_len == 0 ||
@@ -169,8 +171,8 @@ uint8_t ota_upgrade(void) {
           strcmp(device_track, CONFIG_FIRMWARE_TRACK_TESTING) == 0 ||
           strcmp(device_track, CONFIG_FIRMWARE_TRACK_UNSTABLE) == 0)
        ) {
-        strcpy(device_track, config_firmware_track);
-        storage_set_str(STORAGE_DEVICE_TRACK_KEY, config_firmware_track);
+        strlcpy(device_track, firmware_track, sizeof(device_track));
+        storage_set_str(STORAGE_DEVICE_TRACK_KEY, firmware_track);
     }
     ESP_LOGI(TAG, "Device current firmware track is %s", device_track);
     ESP_LOGI(TAG, "User Configured firmware track is %s", firmware_track);
@@ -196,23 +198,41 @@ uint8_t ota_upgrade(void) {
     };
 
     esp_https_ota_handle_t https_ota_handle = NULL;
-    err = esp_https_ota_begin(&ota_config, &https_ota_handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "ESP_HTTPS_OTA failed");
-        return 0;
-    }
-
     esp_app_desc_t app_desc;
-    err = esp_https_ota_get_img_desc(https_ota_handle, &app_desc);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_https_ota_read_img_desc failed");
-        goto ota_end;
+    bool display_ours = false;
+
+    while (1) {
+        err = esp_https_ota_begin(&ota_config, &https_ota_handle);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "ESP_HTTPS_OTA failed");
+            goto ota_end;
+        }
+
+        err = esp_https_ota_get_img_desc(https_ota_handle, &app_desc);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "esp_https_ota_read_img_desc failed");
+            goto ota_abort;
+        }
+        err = validate_image_header(&app_desc, firmware_track, device_track);
+        if (err != ESP_OK) {
+            // ESP_LOGE(TAG, "image header verification failed");
+            goto ota_abort;
+        }
+
+        // There's an upgrade, so take over the display to show the progress.
+        if (display_ours || sparkle_stop())
+            break;
+
+        // Wait for the game (or theme select) to finish.  It could be a while, so don't keep the
+        // connection open; start again once we have the display.
+        ESP_LOGW(TAG, "Waiting to upgrade until the display is not in use");
+        esp_https_ota_abort(https_ota_handle);
+        while (!sparkle_stop()) {
+            vTaskDelay(1000 / portTICK_PERIOD_MS);
+        }
+        display_ours = true;
     }
-    err = validate_image_header(&app_desc, firmware_track, device_track);
-    if (err != ESP_OK) {
-        // ESP_LOGE(TAG, "image header verification failed");
-        goto ota_end;
-    }
+    display_ours = true;
 
     uint32_t image_total_size = esp_https_ota_get_image_size(https_ota_handle);
     uint32_t image_download_size = 0;
@@ -220,12 +240,7 @@ uint8_t ota_upgrade(void) {
     uint8_t image_download_percent_rounded = 0;
     uint8_t last_image_download_percent_rounded = 0;
     char progress_text[10] = {0};
-    display_t* display = NULL;
-
-    buttons_stop();
-    sparkle_stop();
-    display = calloc(1, sizeof(display_t));
-    memset(display, 0, sizeof(display_t));
+    display_t* display = calloc(1, sizeof(display_t));
 
     while (1) {
         err = esp_https_ota_perform(https_ota_handle);
@@ -249,38 +264,43 @@ uint8_t ota_upgrade(void) {
         text_write_string(display, progress_text);
         display_update_leds(display);
     }
+    display_reset(display);
     free(display);
 
-    if (esp_https_ota_is_complete_data_received(https_ota_handle) != true) {
+    if (err != ESP_OK || esp_https_ota_is_complete_data_received(https_ota_handle) != true) {
         // the OTA image was not completely received and user can customise the response to this situation.
-        ESP_LOGE(TAG, "Complete data was not received.");
-    } else {
-        ota_finish_err = esp_https_ota_finish(https_ota_handle);
-        if ((err == ESP_OK) && (ota_finish_err == ESP_OK)) {
-            music_amp_unmute();
-            music_play_note(C5, 0.2);
-            music_play_note(G5, 0.2);
-            music_play_note(C6, 0.2);
-            music_amp_mute();
-
-            storage_set_str(STORAGE_DEVICE_TRACK_KEY, firmware_track);
-            ESP_LOGI(TAG, "ESP_HTTPS_OTA upgrade successful. Rebooting ...");
-            vTaskDelay(2000 / portTICK_PERIOD_MS);
-            esp_restart();
-            return 1;
-        } else {
-            if (ota_finish_err == ESP_ERR_OTA_VALIDATE_FAILED) {
-                ESP_LOGE(TAG, "Image validation failed, image is corrupted");
-            }
-            ESP_LOGE(TAG, "ESP_HTTPS_OTA upgrade failed 0x%x", ota_finish_err);
-        }
+        ESP_LOGE(TAG, "Complete data was not received (0x%x)", err);
+        goto ota_abort;
     }
-    buttons_start();
-    sparkle_start();
-    return 0;
 
-ota_end:
+    ota_finish_err = esp_https_ota_finish(https_ota_handle);
+    if (ota_finish_err == ESP_OK) {
+        music_amp_unmute();
+        music_play_note(C5, 0.2);
+        music_play_note(G5, 0.2);
+        music_play_note(C6, 0.2);
+        music_amp_mute();
+
+        storage_set_str(STORAGE_DEVICE_TRACK_KEY, firmware_track);
+        ESP_LOGI(TAG, "ESP_HTTPS_OTA upgrade successful. Rebooting ...");
+        vTaskDelay(2000 / portTICK_PERIOD_MS);
+        esp_restart();
+        return 1;
+    }
+
+    // The handle has already been cleaned up, even though it failed.
+    if (ota_finish_err == ESP_ERR_OTA_VALIDATE_FAILED) {
+        ESP_LOGE(TAG, "Image validation failed, image is corrupted");
+    }
+    ESP_LOGE(TAG, "ESP_HTTPS_OTA upgrade failed 0x%x", ota_finish_err);
+    goto ota_end;
+
+ota_abort:
     esp_https_ota_abort(https_ota_handle);
     ESP_LOGI(TAG, "ESP_HTTPS_OTA stopped");
+
+ota_end:
+    if (display_ours)
+        sparkle_start();
     return 0;
 }

@@ -35,10 +35,11 @@
 #define BUTTON_TIMEOUT (TIMER_SECONDS * TIMER_SCALE)
  // Since the resolution is 1us, 1000000 represents 1s
 
+#define THEME_SCROLL_MS 100
+
 static const char *TAG = "starman-buttons";
 
 static display_t* display = NULL;
-static TaskHandle_t text_task;
 static void (*callback_func)(void) = NULL;
 static QueueSetHandle_t evt_queue_set = NULL;
 static xQueueHandle gpio_evt_queue = NULL;
@@ -66,25 +67,26 @@ static bool timer_alarm_callback(gptimer_handle_t timer, const gptimer_alarm_eve
 }
 
 
-static void scroll_theme_text() {
-    while(1) {
-        text_scroll(display);
-        display_update_leds(display);
-        vTaskDelay(100 / portTICK_RATE_MS);
-    }
-}
-
-
 static void gpio_button_task() {
     QueueSetMemberHandle_t activated_evt_queue;
     uint32_t io_num;
+    uint64_t timer_count;
     static bool prev_state = false;
     static bool theme_select_mode = false;
     static bool timer_overrides_button = false;
 
     for(;;) {
-        activated_evt_queue = xQueueSelectFromSet(evt_queue_set, portMAX_DELAY);
-        if(activated_evt_queue == gpio_evt_queue) {
+        // While selecting a theme, regularly wake to scroll its name
+        activated_evt_queue = xQueueSelectFromSet(evt_queue_set,
+            theme_select_mode ? THEME_SCROLL_MS / portTICK_PERIOD_MS : portMAX_DELAY);
+
+        if(activated_evt_queue == NULL) {
+            if (theme_select_mode) {
+                text_scroll(display);
+                display_update_leds(display);
+            }
+        }
+        else if(activated_evt_queue == gpio_evt_queue) {
             xQueueReceive(gpio_evt_queue, &io_num, 0);
 
             // The button GPIO is active-low
@@ -135,7 +137,7 @@ static void gpio_button_task() {
                     sprintf(theme_text, " %s ", themes[config_theme].title);
                     text_write_string(display, theme_text);
                     display_update_leds(display);
-                    // Text should continue to scroll from the established scroll_theme_text() task
+                    // Text will continue to scroll while waiting for the next button event
                 }
                 else {
                     // Execute normal button press functionality.
@@ -156,7 +158,7 @@ static void gpio_button_task() {
         }
         else if(activated_evt_queue == timer_evt_queue) {
             // The button-hold timer has fired.  Switch states!
-            theme_select_mode = !theme_select_mode;
+            xQueueReceive(timer_evt_queue, &timer_count, 0);
 
             // Ignore next button press.  This ensures that when the button is
             // released after timer fires, a short-press isn't also recorded.
@@ -165,6 +167,11 @@ static void gpio_button_task() {
             // past the alert doesn't cycle theme-select mode in and out
             gptimer_stop(gptimer);
             gptimer_set_raw_count(gptimer, 0);
+
+            // The display may be in use by a game that was started via HTTP, or by OTA.
+            if (!theme_select_mode && !sparkle_stop())
+                continue;
+            theme_select_mode = !theme_select_mode;
 
             // If entering theme-select mode, do two beeps: low-high notes
             // If leaving theme-select mode, do two beeps: high-low notes
@@ -178,16 +185,12 @@ static void gpio_button_task() {
                 music_amp_mute();
 
                 // Clear the display and show the currently selected theme
-                sparkle_stop();
                 display = calloc(1, sizeof(display_t));
                 memset(display, 0, sizeof(display_t));
 
                 sprintf(theme_text, " %s ", themes[config_theme].title);
                 text_write_string(display, theme_text);
                 display_update_leds(display);
-
-                // Set a timer that calles text_scroll(display) to rotate through the name
-                xTaskCreate(scroll_theme_text, "theme", 8192, NULL, 5, &text_task);
 
                 // TODO: start a timer to auto-exit theme-select mode after a five seconds of inactivty.
             }
@@ -198,10 +201,8 @@ static void gpio_button_task() {
                 music_play_note(C5, 0.2);
                 music_amp_mute();
 
-                // Stop scrolling and reset the display to the sparkle routine
-                vTaskDelete(text_task);
-                // Give the scroller a chance to complete its final update
-                vTaskDelay(150 / portTICK_RATE_MS);
+                // Reset the display to the sparkle routine
+                display_reset(display);
                 free(display);
                 display = NULL;
                 sparkle_start();
@@ -217,7 +218,7 @@ void buttons_play_callback(void (*callback)(void)) {
 
 
 void buttons_init(void) {
-    timer_evt_queue = xQueueCreate(10, sizeof(uint32_t));
+    timer_evt_queue = xQueueCreate(10, sizeof(uint64_t));
     gpio_evt_queue = xQueueCreate(10, sizeof(uint32_t));
     evt_queue_set = xQueueCreateSet(20);
     xQueueAddToSet(timer_evt_queue, evt_queue_set);
