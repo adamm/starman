@@ -22,6 +22,7 @@
 #include <freertos/task.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "anim.h"
@@ -95,6 +96,7 @@ typedef struct {
     float drive;        // Always advances, but surges with each note.  Use this for motion.
     float progress;     // Through the song; 0 to 1
     float seconds;      // Since the pattern began
+    int64_t now_us;     // Per esp_timer_get_time()
 } state_t;
 
 typedef struct {
@@ -277,6 +279,7 @@ static void state_advance(float seconds, int64_t now_us) {
     }
 
     state.seconds += seconds;
+    state.now_us = now_us;
     state.drive += seconds * (0.55f + 1.5f * state.hit);
 
     if (state.song.duration_ms > 0) {
@@ -513,46 +516,198 @@ void patterns_checkers(void) {
 }
 
 
-// COMETS: Each note is a shooting star.  Higher notes fly higher and faster.
+// COMETS: Shooting stars over moving ground.  Each melody note is a star; higher notes fly higher.
+// They're kept in separate lanes, as otherwise they blur together.  The ground streams past below,
+// and bass notes shape it as it arrives.
+
+#define COMETS_MAX          8
+#define COMETS_LANES        4
+#define COMETS_LANE_FIRST   -5.8f // Position of the highest lane, relative to the centre of the star
+#define COMETS_LANE_GAP     3.1f
+#define COMETS_SPEED        25.0f // LEDs per second
+#define COMETS_SECONDS      0.95f // Time for a star to cross and its tail to clear
+#define COMETS_MIN_US       130000 // Time between stars
+#define COMETS_LANE_WAIT_US 420000 // Time between stars in the same lane
+#define COMETS_ALONG        0.92199f // Direction of travel: 0.42 down for each 1 left
+#define COMETS_DOWN         0.38724f
+
+#define GROUND_ROW          11.0f
+#define GROUND_SPEED        10.0f
+#define GROUND_POST_GAP     6.5f
+#define GROUND_MAX_FEATURES 4
+#define GROUND_EDGE         21.0f // Where hills and divots are added, which must be out of view
+#define GROUND_FEATURE_GAP  14.0f
+#define GROUND_HEIGHT       1.45f
+#define GROUND_WIDTH        3.0f
+
+typedef struct {
+    int64_t time_us;
+    float travelled;
+    uint8_t lane;
+} comet_t;
+
+// A hill (or if it's negative, a divot) in the ground
+typedef struct {
+    float position;
+    float height;
+} ground_feature_t;
+
+static comet_t comets_stars[COMETS_MAX];
+static uint8_t comets_total;
+static uint32_t comets_next_note;
+static int64_t comets_last_us;
+static int64_t comets_lane_us[COMETS_LANES];
+
+static ground_feature_t ground_features[GROUND_MAX_FEATURES];
+static uint8_t ground_total;
+static float ground_last_position;
+static float ground_last_pitch;
+static bool ground_last_hill;
+static float ground_top[DISPLAY_LIGHTS_WIDTH];
+static float ground_line[DISPLAY_LIGHTS_WIDTH];
+static float ground_post[DISPLAY_LIGHTS_WIDTH];
+
+static void comets_begin(void) {
+    comets_total = 0;
+    comets_next_note = 0;
+    comets_last_us = 0;
+    memset(comets_lane_us, 0, sizeof(comets_lane_us));
+
+    ground_total = 0;
+    ground_last_position = -GROUND_FEATURE_GAP;
+    ground_last_pitch = -1.0f;
+    ground_last_hill = false;
+}
+
+// Begin a star in the free lane that's closest to the pitch of the melody
+static void comets_add_star(const note_t* note) {
+    if (comets_total >= COMETS_MAX || (comets_last_us != 0 && note->time_us - comets_last_us < COMETS_MIN_US))
+        return;
+
+    float pitch = anim_clamp((state.melody - 0.5f) * 1.15f + 0.5f);
+    int8_t wanted = floorf((1.0f - pitch) * (COMETS_LANES - 1) + 0.5f);
+    int8_t best = -1;
+    for (int8_t lane = 0; lane < COMETS_LANES; lane++) {
+        if (comets_lane_us[lane] != 0 && note->time_us - comets_lane_us[lane] < COMETS_LANE_WAIT_US)
+            continue;
+        if (best < 0 || abs(lane - wanted) < abs(best - wanted))
+            best = lane;
+    }
+    if (best < 0)
+        return;
+
+    comets_last_us = note->time_us;
+    comets_lane_us[best] = note->time_us;
+    comets_stars[comets_total++] = (comet_t) { .time_us = note->time_us, .lane = best };
+}
+
+// Add a hill if the bass is rising, or a divot if it's falling
+static void ground_add_feature(float pitch, float position) {
+    if (position - ground_last_position < GROUND_FEATURE_GAP || ground_total >= GROUND_MAX_FEATURES)
+        return;
+
+    bool hill = pitch > ground_last_pitch;
+    if (ground_last_pitch < 0 || pitch == ground_last_pitch)
+        hill = !ground_last_hill;
+
+    ground_last_position = position;
+    ground_last_pitch = pitch;
+    ground_last_hill = hill;
+    ground_features[ground_total++] = (ground_feature_t) {
+        .position = position,
+        .height = hill ? GROUND_HEIGHT : -GROUND_HEIGHT,
+    };
+}
 
 static void comets_frame(void) {
-    for (uint8_t i = 0; i < state.total_notes; i++) {
-        note_t* note = &state.notes[i];
-        float distance = note->age * (13.0f + note->pitch * 7.0f);
+    float scroll = state.drive * GROUND_SPEED;
+    int64_t now_us = state.now_us;
+    uint8_t kept = 0;
 
-        note->a = 16.5f - distance; // Position of the head
-        note->b = 12.5f - note->pitch * 10.0f + distance * 0.32f;
-        note->c = note->age > 1.3f ? 0 : (note->melody ? 1.0f : 0.6f); // Brightness
+    // Forget what has gone past.
+    for (uint8_t i = 0; i < comets_total; i++) {
+        if (now_us - comets_stars[i].time_us < (int64_t)(COMETS_SECONDS * 1000000))
+            comets_stars[kept++] = comets_stars[i];
+    }
+    comets_total = kept;
+
+    kept = 0;
+    for (uint8_t i = 0; i < ground_total; i++) {
+        if (ground_features[i].position > scroll - GROUND_WIDTH * 3.0f)
+            ground_features[kept++] = ground_features[i];
+    }
+    ground_total = kept;
+
+    for (int8_t i = state.total_notes - 1; i >= 0; i--) {
+        const note_t* note = &state.notes[i];
+        if (note->id < comets_next_note)
+            continue;
+        comets_next_note = note->id + 1;
+
+        if (note->melody)
+            comets_add_star(note);
+        if (note->bass)
+            ground_add_feature(note->pitch, scroll + GROUND_EDGE);
+    }
+
+    for (uint8_t i = 0; i < comets_total; i++) {
+        comets_stars[i].travelled = (now_us - comets_stars[i].time_us) / 1000000.0f * COMETS_SPEED;
+    }
+
+    for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
+        float position = x + scroll;
+        float turns = position / GROUND_POST_GAP;
+        float dash = 0.5f + 0.5f * cosf(2.0f * PI * turns);
+
+        ground_top[x] = GROUND_ROW;
+        for (uint8_t i = 0; i < ground_total; i++) {
+            const ground_feature_t* feature = &ground_features[i];
+            ground_top[x] -= feature->height * anim_gauss((position - feature->position) / GROUND_WIDTH);
+        }
+        ground_line[x] = 0.46f + 0.26f * dash * dash;
+        ground_post[x] = 0.5f * anim_gauss((turns - floorf(turns) - 0.5f) * GROUND_POST_GAP / 0.8f);
     }
 }
 
-static float comets_level(const led_t* led) {
-    float level = 0.07f + 0.10f * anim_noise(led->x * 0.35f + state.drive * 0.8f, led->y * 0.35f, state.seconds * 0.3f);
+static float comets_sky(const led_t* led) {
+    float along = led->dx * COMETS_ALONG - led->dy * COMETS_DOWN;
+    float across = led->dx * COMETS_DOWN + led->dy * COMETS_ALONG;
+    float level = 0.06f;
 
-    for (uint8_t i = 0; i < state.total_notes; i++) {
-        const note_t* note = &state.notes[i];
-        if (note->c <= level)
+    for (uint8_t i = 0; i < comets_total; i++) {
+        const comet_t* star = &comets_stars[i];
+        float offset = across - (COMETS_LANE_FIRST + star->lane * COMETS_LANE_GAP);
+        float behind = along - 9.5f + star->travelled; // Distance behind the head
+        if (fabsf(offset) > 2.0f || behind < -1.4f)
             continue;
 
-        float dx = led->x - note->a;
-        float dy = led->y - note->b;
-        float along = dx * 0.952f - dy * 0.305f; // Distance behind the head
-        float across = dx * 0.305f + dy * 0.952f;
-        if (along < -1.5f || fabsf(across) > 6.0f)
-            continue;
-
-        float width = 0.95f + 0.05f * along;
-        float spread = anim_gauss(across / width) * note->c;
+        float width = behind > 0 ? fmaxf(0.5f, 0.82f - 0.06f * behind) : 0.82f;
+        float spread = anim_gauss(offset / width);
         if (spread <= level)
             continue;
 
-        float tail = along < 0 ? anim_gauss(along / 0.8f) : expf(-along / 3.2f);
-        level = fmaxf(level, tail * spread);
+        float shape = anim_gauss(behind);
+        if (behind > 0)
+            shape = fmaxf(shape, 0.8f * expf(-behind / 2.8f));
+        level = fmaxf(level, shape * spread);
     }
     return level;
 }
 
-static const pattern_t comets = { "COMETS", NULL, comets_frame, comets_level };
+static float comets_level(const led_t* led) {
+    float depth = led->y - ground_top[led->x];
+    float ground = anim_fade(-0.5f, 0.3f, depth);
+    float level = ground < 1.0f ? anim_lerp(comets_sky(led), 0.05f, ground) : 0.05f;
+
+    level = fmaxf(level, anim_gauss(depth / 0.6f) * ground_line[led->x]);
+    if (depth > 0) {
+        level = fmaxf(level, 0.16f * anim_fade(0, 1.0f, depth));
+        level = fmaxf(level, ground_post[led->x] * anim_fade(0, 0.6f, depth));
+    }
+    return level;
+}
+
+static const pattern_t comets = { "COMETS", comets_begin, comets_frame, comets_level };
 
 void patterns_comets(void) {
     patterns_begin(&comets);
