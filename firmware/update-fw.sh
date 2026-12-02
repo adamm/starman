@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Update the firmware from the last build into Google Storage.  This makes
-# it accessable to download from https://starman.array.org/${track}
+# it accessable to download from https://starman.array.org/firmware/${track}.bin
 #
 # For gsutil to work, be sure to run `gcloud init` and have access to the
 # Array project's starman Storage Bucket
