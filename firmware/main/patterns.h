@@ -65,6 +65,8 @@ void patterns_gol_sprinkles(void);
 void patterns_grow(void);
 void patterns_kaleidoscope(void);
 void patterns_ribbon(void);
+void patterns_sword_draw(void);
+void patterns_sword_raise(void);
 void patterns_tunnel(void);
 void patterns_water(void);
 
