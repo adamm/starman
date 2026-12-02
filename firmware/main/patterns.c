@@ -1065,39 +1065,42 @@ void patterns_ribbon(void) {
 
 
 // SWORD: A sword is drawn from the ground, hilt first, a little further with each note.  It's then
-// turned to point upward, and the last chord sends a flash along the blade to sparkle at its tip.
+// turned about its hilt, which is held at the centre of the star, so that its long blade sweeps
+// down, to the left, and up.  The last chord sends a flash along the blade to sparkle at the top.
 
-#define SWORD_ROWS       12
-#define SWORD_BLADE_ROW  5      // The blade is from this row down
-#define SWORD_TOP        1      // Display row of the pommel once it's fully drawn
-#define SWORD_GROUND     12     // The lowest display row that's above the ground
-#define SWORD_CENTRE_X   7.5f
-#define SWORD_CENTRE_Y   (SWORD_TOP + (SWORD_ROWS - 1) / 2.0f)
-#define SWORD_DRAWN_BY   0.875f // How far through the song the sword is fully drawn
-#define SWORD_TURN_CHORDS 3     // Then the next chord is the flash
+#define SWORD_HILT_ROWS   7
+#define SWORD_BLADE_ROW   5      // The blade is from this row down, and is long enough to reach
+#define SWORD_BLADE_ROWS  24     // past the edge of the star in any direction
+#define SWORD_ROWS        (SWORD_HILT_ROWS + SWORD_BLADE_ROWS + 1)
+#define SWORD_PIVOT       3      // The row of the hilt that it's turned about
+#define SWORD_TOP         1      // Display row of the pommel once it's fully drawn
+#define SWORD_HELD_Y      8.0f   // Display row of the pivot while it's turned
+#define SWORD_GROUND      12     // The lowest display row that's above the ground
+#define SWORD_CENTRE_X    7.5f
+#define SWORD_DRAWN_BY    0.875f // How far through the song the sword is fully drawn
+#define SWORD_TURN_CHORDS 3      // Then the next chord is the flash
+#define SWORD_FLASH_SPEED 35.0f  // Rows per second
 
-// Hilt up, in tenths of full brightness.  The blade is kept dim enough for the glints and the
+// Pommel up, in tenths of full brightness.  The blade is kept dim enough for the glints and the
 // flash to stand out.
-static const uint8_t sword_shape[SWORD_ROWS][DISPLAY_LIGHTS_WIDTH] = {
+static const uint8_t sword_hilt[SWORD_HILT_ROWS][DISPLAY_LIGHTS_WIDTH] = {
     { 0, 0, 0, 0, 0, 0, 0, 7, 7, 0, 0, 0, 0, 0, 0, 0 }, // Pommel
     { 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0 }, // Grip
     { 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0 },
-    { 0, 0, 0, 0, 0, 5, 0, 4, 4, 0, 5, 0, 0, 0, 0, 0 },
-    { 0, 0, 0, 9, 9, 8, 8, 8, 8, 8, 8, 9, 9, 0, 0, 0 }, // Guard, with wings that sweep
-    { 0, 0, 9, 9, 8, 8, 0, 6, 6, 0, 8, 8, 9, 9, 0, 0 }, // toward the blade
-    { 0, 0, 9, 7, 0, 0, 0, 6, 6, 0, 0, 0, 7, 9, 0, 0 },
-    { 0, 0, 0, 0, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 0 }, // Blade
-    { 0, 0, 0, 0, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 0 },
-    { 0, 0, 0, 0, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 0 },
-    { 0, 0, 0, 0, 0, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 0 },
-    { 0, 0, 0, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0 }, // Tip
+    { 0, 0, 0, 0, 5, 0, 0, 4, 4, 0, 0, 5, 0, 0, 0, 0 },
+    { 0, 0, 9, 9, 9, 8, 8, 8, 8, 8, 8, 9, 9, 9, 0, 0 }, // Guard, with wings that sweep
+    { 0, 9, 9, 8, 8, 0, 5, 6, 6, 5, 0, 8, 8, 9, 9, 0 }, // toward the blade
+    { 0, 9, 7, 0, 0, 0, 5, 6, 6, 5, 0, 0, 0, 7, 9, 0 },
 };
+static const uint8_t sword_blade[DISPLAY_LIGHTS_WIDTH] = { 0, 0, 0, 0, 0, 0, 5, 6, 6, 5, 0, 0, 0, 0, 0, 0 };
+static const uint8_t sword_tip[DISPLAY_LIGHTS_WIDTH]   = { 0, 0, 0, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0 };
 
 static float sword_cells[SWORD_ROWS][DISPLAY_LIGHTS_WIDTH]; // The sword as it's lit in this frame
 static uint32_t sword_chords;
 static float sword_seconds;
 static float sword_target, sword_moved; // How far it's drawn or turned; 0 to 1
-static float sword_top;                 // Display row of the pommel, before it's turned
+static float sword_top;                 // Display row of the pommel while it's drawn
+static float sword_pivot_y;             // Display row of the pivot
 static float sword_cos, sword_sin;
 static float sword_flash_began;         // Negative until then
 static float sword_flash;               // Seconds since the flash began, or negative
@@ -1110,30 +1113,32 @@ static void sword_begin(void) {
     sword_flash_began = sword_flash = -1.0f;
 }
 
-// Light the blade: a glint runs from the guard to the tip with each note, and the flash leaves
-// the whole blade shimmering.
+// Light the blade: a glint runs from the guard toward the tip with each note, and the flash
+// leaves the whole blade shimmering.
 static void sword_cells_update(void) {
     for (uint8_t row = 0; row < SWORD_ROWS; row++) {
-        float along = (row - SWORD_BLADE_ROW + 1) / (float)(SWORD_ROWS - SWORD_BLADE_ROW);
+        const uint8_t* shape = row < SWORD_HILT_ROWS ? sword_hilt[row]
+            : row < SWORD_ROWS - 1 ? sword_blade : sword_tip;
+        float along = row - SWORD_BLADE_ROW; // Rows from the guard
         float extra = 0;
 
         if (row >= SWORD_BLADE_ROW) {
             for (uint8_t i = 0; i < state.total_notes; i++) {
                 const note_t* note = &state.notes[i];
                 if (note->melody && note->age < 0.5f)
-                    extra += 0.42f * anim_gauss((along - note->age / 0.22f) / 0.22f) * (1.0f - note->age / 0.5f);
+                    extra += 0.42f * anim_gauss((along - note->age * 30.0f) / 1.6f) * (1.0f - note->age / 0.5f);
             }
             if (sword_flash >= 0) {
-                extra += 0.9f * anim_gauss((along - sword_flash / 0.20f) / 0.30f)
-                    + anim_fade(0, 0.25f, sword_flash - along * 0.20f)
-                    * (0.34f + 0.06f * sinf(sword_flash * 40.0f + along * 9.0f))
+                extra += 0.9f * anim_gauss((along - sword_flash * SWORD_FLASH_SPEED) / 2.1f)
+                    + anim_fade(0, 0.25f, sword_flash - along / SWORD_FLASH_SPEED)
+                    * (0.34f + 0.06f * sinf(sword_flash * 40.0f + along * 1.3f))
                     * expf(-fmaxf(0, sword_flash - 0.3f) / 1.6f);
             }
         }
 
         for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
-            float level = sword_shape[row][x] / 10.0f;
-            if (level > 0 && (x == 7 || x == 8))
+            float level = shape[x] / 10.0f;
+            if (level > 0 && row >= SWORD_BLADE_ROW && x >= 6 && x <= 9)
                 level = anim_clamp(level + extra);
             sword_cells[row][x] = level;
         }
@@ -1161,11 +1166,13 @@ static void sword_frame(bool turn) {
 
     float angle = 0;
     if (turn) {
-        sword_top = SWORD_TOP;
+        // The hilt drops from the top of the star to its centre as the sword begins to turn.
+        sword_pivot_y = SWORD_TOP + SWORD_PIVOT + (SWORD_HELD_Y - SWORD_TOP - SWORD_PIVOT) * anim_fade(0, 0.4f, sword_moved);
         angle = sword_moved > 0.999f ? PI : PI * sword_moved;
     }
     else {
         sword_top = SWORD_GROUND + 1 - (SWORD_GROUND + 1 - SWORD_TOP) * sword_moved;
+        sword_pivot_y = sword_top + SWORD_PIVOT;
     }
     sword_cos = cosf(angle);
     sword_sin = sinf(angle);
@@ -1179,12 +1186,16 @@ static float sword_cell(int8_t row, int8_t x) {
     return sword_cells[row][x];
 }
 
-// Find where the LED is on the sword, then blend the cells around it so that it moves smoothly.
+// Find where the LED is on the sword, turned about the pivot, then blend the cells around it so
+// that it moves smoothly.  Turning moves the blade from down, to the left, to up.
 static float sword_at(const led_t* led) {
     float dx = led->x - SWORD_CENTRE_X;
-    float dy = led->y - SWORD_CENTRE_Y;
+    float dy = led->y - sword_pivot_y;
     float x = SWORD_CENTRE_X + dx * sword_cos + dy * sword_sin;
-    float y = SWORD_CENTRE_Y - dx * sword_sin + dy * sword_cos - sword_top;
+    float y = SWORD_PIVOT - dx * sword_sin + dy * sword_cos;
+    if (y < -1.0f || y > SWORD_ROWS || x < -1.0f || x > DISPLAY_LIGHTS_WIDTH)
+        return 0;
+
     int8_t cell_x = floorf(x + 0.0001f);
     int8_t row = floorf(y + 0.0001f);
     float blend_x = fmaxf(0, x - cell_x);
@@ -1217,9 +1228,9 @@ static float sword_draw_level(const led_t* led) {
         return sword;
 
     // Light from the ground, and a halo around the sword that grows as it's drawn
-    float level = (0.10f + 0.22f * state.hit) * anim_gauss((x - 1.5f) / 2.2f) * anim_gauss((12.6f - led->y) / 1.5f) * sword_light;
+    float level = (0.10f + 0.22f * state.hit) * anim_gauss((x - 2.5f) / 2.2f) * anim_gauss((12.6f - led->y) / 1.5f) * sword_light;
     if (led->y >= sword_top - 1.0f)
-        level = fmaxf(level, 0.14f * state.progress * anim_gauss((x - 0.5f) / 1.3f));
+        level = fmaxf(level, 0.14f * state.progress * anim_gauss((x - 1.5f) / 1.3f));
     return level;
 }
 
@@ -1243,10 +1254,10 @@ static void sword_raise_frame(void) {
         return;
     }
 
-    // The sparkle begins as the flash reaches the tip.  A ring of light also bursts out from the
+    // The sparkle begins as the flash reaches the top of the star.  A ring of light also bursts out from the
     // blade, and the star is left glowing.
-    sword_sparkle = anim_fade(0.14f, 0.26f, flash) * expf(-fmaxf(0, flash - 0.26f) / 0.7f)
-        * (0.72f + 0.28f * cosf((flash - 0.26f) * 21.0f));
+    sword_sparkle = anim_fade(0.10f, 0.22f, flash) * expf(-fmaxf(0, flash - 0.22f) / 0.7f)
+        * (0.72f + 0.28f * cosf((flash - 0.22f) * 21.0f));
     sword_ring = 0.62f * expf(-flash / 0.38f);
     sword_glow = 0.16f * anim_fade(0.2f, 0.6f, flash) * expf(-fmaxf(0, flash - 0.6f) / 1.2f);
 }
