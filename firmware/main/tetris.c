@@ -19,7 +19,8 @@ static uint8_t game_area[GAME_AREA_HEIGHT][GAME_AREA_WIDTH] = {0};
 static display_t* display;
 
 // active block is the block controlled by the user
-static game_block_t* active_block = NULL;
+static game_block_t active_block_storage;
+static game_block_t* active_block = &active_block_storage;
 
 
 static void display_game_area(void) {
@@ -49,7 +50,7 @@ static void display_game_area(void) {
         }
     }
 
-    display_update_leds(display);
+    // The patterns task draws the display, including this overlay, on its own timer
 }
 
 
@@ -68,14 +69,11 @@ static void place_block(void) {
 
 
 static game_block_t* new_block(void) {
-    game_block_t* block = calloc(1, sizeof(game_block_t));
+    // Placed blocks live on in game_area, so only the active block needs storage
+    game_block_t* block = active_block;
     uint8_t pick_a_block = (uint8_t)random_value_within_int(TYPE_TOTAL_COUNT);
 
-    if (active_block != NULL) {
-        active_block->next = (game_block_t*)block;
-        block->prev = (game_block_t*)active_block;
-    }
-    active_block = block;
+    memset(block, 0, sizeof(game_block_t));
 
     block->pos.x = GAME_AREA_WIDTH / 2;
     block->pos.y = 0;
@@ -214,10 +212,6 @@ bool tetris_step_game(void) {
     }
 
     display_game_area();
-
-    if (game_over) {
-        free(active_block); // XXX: and all other blocks created!
-    }
 
     return game_over;
 }

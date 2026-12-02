@@ -495,26 +495,18 @@ void game_loz_start(void) {
 
 
 bool game_tet_step_sequence(uint32_t time) {
-    patterns_step_sequence();
-
     // If returns true, stop music.  The game is over
     return tetris_step_game();
 }
 
 
 void game_tet_start(void) {
-    // Ignore subsequent play_game() calls if game is already playing
-    if (playing == false)
-        playing = true;
-    else
-        return;
-
     ESP_LOGI(TAG, "game_tet_start() started");
 
     music_amp_unmute();
 
-    // Stop sparkling becuase we're about to play some music/lights!
-    sparkle_stop();
+    reset_player_fate();
+    player_dies = random_bool_under_percent(GAME_DIE_PERCENT);
 
     const theme_t* level_stage;
 
@@ -527,17 +519,14 @@ void game_tet_start(void) {
     else if (level == 3) {
         level_stage = themes_load_stage("TET", STAGE_level_3);
     }
-    else if (level == 4) {
-        level_stage = themes_load_stage("TET", STAGE_level_4);
-    }
     else {
-        // We shouldn't get here.  Reset!
+        // There are only three levels, so start over from the first, keeping the lives
         level = 1;
-        lives = GAME_START_LIVES;
-        playing = false;
-        game_tet_start();
-        return;
+        level_stage = themes_load_stage("TET", STAGE_level_1);
     }
+
+    if (player_invincible)
+        player_dies = 0;
 
     uint32_t length = music_get_score_length(level_stage->score);
 
@@ -618,18 +607,15 @@ void game_tet_start(void) {
 
         gameover->pattern();
         music_playscore(gameover->score);
-        patterns_gameover_stop();
 
         level = 1;
         lives = GAME_START_LIVES;
     }
 
     music_amp_mute();
+    patterns_stop();
 
     ESP_LOGI(TAG, "Done!");
-    playing = false;
-
-    sparkle_start();
 }
 
 

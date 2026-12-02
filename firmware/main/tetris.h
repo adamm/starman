@@ -165,14 +165,11 @@ static const block_t blocks[] = {
     },
 };
 
-// Store the position for all active blocks in the game
-// including a linked-list of past blocks
+// The position of the active block in the game
 typedef struct {
     block_t* block;
     enum ROT rot;
     coords_t pos;
-    void* next;
-    void* prev;
 } game_block_t;
 
 
