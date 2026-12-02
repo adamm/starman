@@ -1510,6 +1510,38 @@ void patterns_sword(void) {
 }
 
 
+// TETRIS: The star plays Tetris by itself, moving with each note, until it tops out.  The game
+// itself is in tetris.c.
+
+static uint32_t tetris_pattern_chords;
+static float tetris_pattern_seconds;
+
+static void tetris_pattern_begin(void) {
+    tetris_reset();
+    tetris_pattern_chords = 0;
+    tetris_pattern_seconds = 0;
+}
+
+static void tetris_pattern_frame(void) {
+    while (tetris_pattern_chords != state.chord_count) {
+        tetris_pattern_chords++;
+        tetris_chord();
+    }
+    tetris_update(state.seconds - tetris_pattern_seconds, state.seconds);
+    tetris_pattern_seconds = state.seconds;
+}
+
+static float tetris_pattern_level(const led_t* led) {
+    return tetris_level(led->x, led->y, state.hit, state.bass);
+}
+
+static const pattern_t tetris = { "TETRIS", tetris_pattern_begin, tetris_pattern_frame, tetris_pattern_level };
+
+void patterns_tetris(void) {
+    patterns_begin(&tetris);
+}
+
+
 // TUNNEL: Star-shaped rings.  Bass notes launch them inward, and the melody outward.
 
 static void tunnel_frame(void) {
@@ -1593,9 +1625,4 @@ static const pattern_t water = { "WATER", NULL, water_frame, water_level };
 
 void patterns_water(void) {
     patterns_begin(&water);
-}
-
-
-void* patterns_get_display(void) {
-    return &display;
 }

@@ -15,6 +15,8 @@
 */
 
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #define INCLUDE_GAME_SETTINGS
 
@@ -494,115 +496,44 @@ void game_loz_start(void) {
 }
 
 
+// Whether a game's music is playing, so that the game over music isn't stopped too
+static bool tet_level_playing = false;
+
 bool game_tet_step_sequence(uint32_t time) {
-    // If returns true, stop music.  The game is over
-    return tetris_step_game();
+    // The level music stops once the stack tops out
+    return tet_level_playing && tetris_topped_out();
 }
 
 
+// Each press plays one game, which ends when the star tops out.  The third is followed by game
+// over.  There's no winning at Tetris.
 void game_tet_start(void) {
-    ESP_LOGI(TAG, "game_tet_start() started");
+    static const enum STAGE levels[] = { STAGE_level_1, STAGE_level_2, STAGE_level_3 };
+
+    if (level < 1 || level > sizeof(levels) / sizeof(levels[0]))
+        level = 1;
+
+    ESP_LOGI(TAG, "game_tet_start() started, game %d", level);
+
+    const theme_t* level_stage = themes_load_stage("TET", levels[level - 1]);
 
     music_amp_unmute();
-
-    reset_player_fate();
-    player_dies = random_bool_under_percent(GAME_DIE_PERCENT);
-
-    const theme_t* level_stage;
-
-    if (level == 1) {
-        level_stage = themes_load_stage("TET", STAGE_level_1);
-    }
-    else if (level == 2) {
-        level_stage = themes_load_stage("TET", STAGE_level_2);
-    }
-    else if (level == 3) {
-        level_stage = themes_load_stage("TET", STAGE_level_3);
-    }
-    else {
-        // There are only three levels, so start over from the first, keeping the lives
-        level = 1;
-        level_stage = themes_load_stage("TET", STAGE_level_1);
-    }
-
-    if (player_invincible)
-        player_dies = 0;
-
-    uint32_t length = music_get_score_length(level_stage->score);
-
-    // Ignore the song header when calculating the song length
-    length -= 6;
-
-    // Now that the music has been identified, pick a random location in
-    // the song to stop and play the die music.
-    if (player_dies)
-        player_dies = random_value_within_int(length);
-    else
-        player_finishes = random_value_within_int(length/2) + length/2;
-
-
-    ESP_LOGI(TAG, "Player level:  %d", level);
-    ESP_LOGI(TAG, "Player lives:  %d", lives);
-    ESP_LOGI(TAG, "Level length:  %d", length);
-    ESP_LOGI(TAG, "Player dies?  %s", player_dies ? "Yes" : "No");
-    if (player_dies)
-        ESP_LOGI(TAG, " ... at %d", player_dies);
-    ESP_LOGI(TAG, "Player finishes?  %s", player_finishes ? "Yes" : "No");
-    if (player_finishes)
-        ESP_LOGI(TAG, " ... at %d", player_finishes);
-
-    uint32_t stopped_music_time = 0;
     music_settempo(100);
 
-    tetris_init((display_t*)patterns_get_display());
+    // The song repeats until the game ends
+    level_stage->pattern();
+    tet_level_playing = true;
+    while (!tetris_topped_out())
+        music_playscore(level_stage->score);
+    tet_level_playing = false;
 
-    while (stopped_music_time < length) {
-        level_stage->pattern();
-        stopped_music_time = music_playscore_at_time(level_stage->score, stopped_music_time);
+    // Let the curtain rise over the board
+    for (uint8_t i = 0; i < 60 && !tetris_finished(); i++)
+        vTaskDelay(pdMS_TO_TICKS(50));
 
-        // If the user is destined to die, the level music will not resume
-        if (player_dies && player_dies <= stopped_music_time)
-            break;
+    ESP_LOGI(TAG, "Topped out after %d pieces and %d lines", tetris_pieces(), tetris_lines());
 
-        // The player could finish the level before the music is done, and death is averted
-        if (player_finishes && player_finishes <= stopped_music_time) {
-            player_dies = 0;
-            break;
-        }
-    }
-
-    if (player_dies) {
-        player_dies = 0;
-
-        /* TODO: Find good "player dies" music
-        const theme_t* death = themes_load_stage("TET", STAGE_death);
-
-        death->pattern();
-        music_playscore(death->score);
-        */
-
-        lives--;
-    }
-    else {
-        player_finds_secret = 0;
-        player_finishes = 0;
-        player_dies = 0;
-
-        /* TODO: Find good "stage clear" music
-        const theme_t* success = themes_load_stage("TET", STAGE_success);
-        const theme_t* clear = themes_load_stage("TET", STAGE_clear);
-
-        success->pattern();
-        music_playscore(success->score);
-
-        clear->pattern();
-        music_playscore(clear->score);
-        */
-
-        level++;
-    }
-
-    if (lives == 0) {
+    if (level >= sizeof(levels) / sizeof(levels[0])) {
         const theme_t* gameover = themes_load_stage("TET", STAGE_gameover);
 
         gameover->pattern();
@@ -610,6 +541,9 @@ void game_tet_start(void) {
 
         level = 1;
         lives = GAME_START_LIVES;
+    }
+    else {
+        level++;
     }
 
     music_amp_mute();
