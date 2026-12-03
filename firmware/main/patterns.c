@@ -1538,6 +1538,11 @@ static float tetris_pattern_level(const led_t* led) {
 
 static const pattern_t tetris = { "TETRIS", tetris_pattern_begin, tetris_pattern_frame, tetris_pattern_level };
 
+void patterns_tetris_bright(void) {
+    tetris_pattern_background = TETRIS_BRIGHT;
+    patterns_begin(&tetris);
+}
+
 void patterns_tetris_dim(void) {
     tetris_pattern_background = TETRIS_DIM;
     patterns_begin(&tetris);
@@ -1545,11 +1550,6 @@ void patterns_tetris_dim(void) {
 
 void patterns_tetris_gradient(void) {
     tetris_pattern_background = TETRIS_GRADIENT;
-    patterns_begin(&tetris);
-}
-
-void patterns_tetris_stripes(void) {
-    tetris_pattern_background = TETRIS_STRIPES;
     patterns_begin(&tetris);
 }
 

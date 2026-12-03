@@ -32,7 +32,8 @@
 #define END_SECONDS 30.0f   // When the game tops out, on average
 #define END_SPREAD  10.0f   // ... give or take half of this
 #define GIVE_UP     30.0f   // Seconds after that to top out regardless
-#define GRAVITY     0.6f    // Seconds without a note before the piece moves anyway
+#define GRAVITY     0.6f    // Seconds without a note before the piece moves anyway, at first
+#define SPEEDUP     1.05f   // How much faster the music and gravity get every 10 seconds
 #define CLEAR_SECONDS  0.22f
 #define STUCK_SECONDS  0.5f // The last piece flickers, then the curtain rises
 #define CURTAIN_ROW_SECONDS 0.07f
@@ -479,6 +480,10 @@ void tetris_chord(void) {
 }
 
 
+float tetris_speed(float seconds) {
+    return powf(SPEEDUP, seconds / 10.0f);
+}
+
 void tetris_update(float seconds, float time) {
     uint8_t heights[WIDTH];
 
@@ -507,7 +512,7 @@ void tetris_update(float seconds, float time) {
 
     if (state == PLAYING && has_piece && !clearing) {
         drop_timer += seconds;
-        if (drop_timer > GRAVITY) {
+        if (drop_timer > GRAVITY / tetris_speed(now)) {
             drop_timer = 0;
             act();
         }
@@ -548,8 +553,8 @@ void tetris_update(float seconds, float time) {
 // The still background around the board, which doesn't follow the music
 static float background_level(uint8_t x, uint8_t y) {
     switch (background) {
-        case TETRIS_STRIPES:
-            return (x + y) % 4 < 2 ? 0.5f : 0.12f;
+        case TETRIS_BRIGHT:
+            return 0.75f;
         case TETRIS_DIM:
             return 0.1f;
         case TETRIS_GRADIENT:

@@ -70,9 +70,9 @@ void patterns_kaleidoscope(void);
 void patterns_ribbon(void);
 void patterns_rotozoom(void);
 void patterns_sword(void);
+void patterns_tetris_bright(void);
 void patterns_tetris_dim(void);
 void patterns_tetris_gradient(void);
-void patterns_tetris_stripes(void);
 void patterns_tunnel(void);
 void patterns_water(void);
 

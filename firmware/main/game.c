@@ -15,6 +15,8 @@
 */
 
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <math.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -498,10 +500,18 @@ void game_loz_start(void) {
 
 // Whether a game's music is playing, so that the game over music isn't stopped too
 static bool tet_level_playing = false;
+static int64_t tet_started_us;
 
 bool game_tet_step_sequence(uint32_t time) {
+    if (!tet_level_playing)
+        return false;
+
+    // The music speeds up as the game goes on, as the pieces do
+    float seconds = (esp_timer_get_time() - tet_started_us) / 1000000.0f;
+    music_settempo((uint8_t)fminf(255.0f, 100.0f * tetris_speed(seconds)));
+
     // The level music stops once the stack tops out
-    return tet_level_playing && tetris_topped_out();
+    return tetris_topped_out();
 }
 
 
@@ -522,10 +532,12 @@ void game_tet_start(void) {
 
     // The song repeats until the game ends
     level_stage->pattern();
+    tet_started_us = esp_timer_get_time();
     tet_level_playing = true;
     while (!tetris_topped_out())
         music_playscore(level_stage->score);
     tet_level_playing = false;
+    music_settempo(100);
 
     // Let the curtain rise over the board
     for (uint8_t i = 0; i < 60 && !tetris_finished(); i++)

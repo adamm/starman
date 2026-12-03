@@ -27,7 +27,7 @@
 
 // The board is black, and each game has its own still background around it
 enum tetris_background {
-    TETRIS_STRIPES,     // Diagonal stripes
+    TETRIS_BRIGHT,      // Every light at 75%
     TETRIS_DIM,         // Every light at 10%
     TETRIS_GRADIENT,    // Brightest at the top, fading to a quarter at the bottom
 };
@@ -38,6 +38,7 @@ void tetris_update(float seconds, float now); // Seconds elapsed, and since the 
 float tetris_level(uint8_t x, uint8_t y);  // Perceived brightness of an LED
 bool tetris_topped_out(void);               // The music should stop
 bool tetris_finished(void);                 // The curtain has covered the board
+float tetris_speed(float seconds);          // Tempo, as a multiple, this long into a game
 uint16_t tetris_lines(void);
 uint16_t tetris_pieces(void);
 
