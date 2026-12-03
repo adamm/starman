@@ -1529,27 +1529,21 @@ void patterns_sword(void) {
 }
 
 
-// TETRIS: The star plays Tetris by itself, moving with each note, until it tops out.  The game
+// TETRIS: The star plays Tetris by itself, in time with the tempo, until it tops out.  The game
 // itself is in tetris.c.  The first two games are on a classic board in the body of the star, with
 // a still gradient around it, then fire; the third is on the whole star.
 
 enum tetris_background { TETRIS_GRADIENT, TETRIS_FIRE, TETRIS_NONE };
 
 static enum tetris_background tetris_pattern_background;
-static uint32_t tetris_pattern_chords;
 static float tetris_pattern_seconds;
 
 static void tetris_pattern_begin(void) {
     tetris_reset(tetris_pattern_background == TETRIS_NONE ? TETRIS_STAR : TETRIS_CLASSIC);
-    tetris_pattern_chords = 0;
     tetris_pattern_seconds = 0;
 }
 
 static void tetris_pattern_frame(void) {
-    while (tetris_pattern_chords != state.chord_count) {
-        tetris_pattern_chords++;
-        tetris_chord();
-    }
     tetris_update(state.seconds - tetris_pattern_seconds, state.seconds);
     tetris_pattern_seconds = state.seconds;
     if (tetris_pattern_background == TETRIS_FIRE)

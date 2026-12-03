@@ -41,7 +41,7 @@
 
 #define TYPES       7
 #define GIVE_UP     30.0f   // Seconds after the planned end to top out regardless
-#define GRAVITY     0.6f    // Seconds without a note before the piece moves anyway, at first
+#define STEP_SECONDS 0.19f  // Between moves at first: a turn, a step sideways, or two rows down
 #define SPEEDUP     1.05f   // How much faster the music and gravity get every 10 seconds
 #define CLEAR_BLINK_SECONDS 0.10f // Full rows blink on and off for this long each, before they clear
 #define CLEAR_BLINKS   4
@@ -148,7 +148,7 @@ static uint8_t bag_left;
 static enum state state;
 static float now;
 static float ending;            // Seconds since topping out
-static float drop_timer;
+static float step_timer;
 static float end_at, ramp_at;   // When to top out, and when to begin struggling toward it
 static uint16_t lines, pieces;
 
@@ -742,7 +742,7 @@ void tetris_reset(enum tetris_board board_kind) {
     state = PLAYING;
     now = 0;
     ending = 0;
-    drop_timer = 0;
+    step_timer = 0;
     lines = pieces = 0;
 
     // Play loosely until ramp_at, then struggle so that the stack tops out around end_at
@@ -752,14 +752,6 @@ void tetris_reset(enum tetris_board board_kind) {
     if (!spawn())
         top_out();
     tetris_update(0, 0);
-}
-
-
-void tetris_chord(void) {
-    if (state == PLAYING) {
-        drop_timer = 0;
-        act();
-    }
 }
 
 
@@ -788,9 +780,11 @@ void tetris_update(float seconds, float time) {
     }
 
     if (state == PLAYING && has_piece && !clearing) {
-        drop_timer += seconds;
-        if (drop_timer > GRAVITY / tetris_speed(now)) {
-            drop_timer = 0;
+        // The pieces keep time with the tempo, which rises as the game goes on, not with the notes
+        float interval = STEP_SECONDS / tetris_speed(now);
+        step_timer += seconds;
+        if (step_timer >= interval) {
+            step_timer = fminf(step_timer - interval, interval);
             act();
         }
     }

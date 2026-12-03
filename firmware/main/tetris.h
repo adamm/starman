@@ -20,10 +20,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// A game of Tetris that plays itself, in time with the music.  It plays loosely and makes
-// mistakes, then struggles, until it tops out.  The game is only stepped and drawn by the patterns
-// task, through the patterns_tetris_*() patterns; the music task only checks whether it has topped
-// out.
+// A game of Tetris that plays itself, keeping time with the music's tempo, which rises as the game
+// goes on.  It plays loosely and makes mistakes, then struggles, until it tops out.  The game is
+// only stepped and drawn by the patterns task, through the patterns_tetris_*() patterns; the music
+// task only checks whether it has topped out.
 
 enum tetris_board {
     TETRIS_CLASSIC,     // 10x12 in the body of the star, with a background around it; ~30 s
@@ -31,7 +31,6 @@ enum tetris_board {
 };
 
 void tetris_reset(enum tetris_board board);
-void tetris_chord(void);                    // A group of notes began together
 void tetris_update(float seconds, float now); // Seconds elapsed, and since the game began
 bool tetris_on_board(uint8_t x, uint8_t y);  // Otherwise the background shows
 float tetris_level(uint8_t x, uint8_t y, float background); // Perceived brightness of an LED
