@@ -543,6 +543,9 @@ void game_tet_start(void) {
     for (uint8_t i = 0; i < 60 && !tetris_finished(); i++)
         vTaskDelay(pdMS_TO_TICKS(50));
 
+    // Hold the covered board for a moment before game over or sparkling
+    vTaskDelay(pdMS_TO_TICKS(500));
+
     ESP_LOGI(TAG, "Topped out after %d pieces and %d lines", tetris_pieces(), tetris_lines());
 
     if (level >= sizeof(levels) / sizeof(levels[0])) {
