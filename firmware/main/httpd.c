@@ -26,6 +26,7 @@
 #include "config.h"
 #include "display.h"
 #include "game.h"
+#include "music.h"
 #include "storage.h"
 #include "sparkle.h"
 #include "themes.h"
@@ -130,16 +131,17 @@ esp_err_t httpd_get_handler(httpd_req_t *req) {
         httpd_resp_send(req, style_css_start, style_css_len);
     }
     else if(strcmp(req->uri, "/status.json") == 0) {
-        char* json = calloc(140, sizeof(char));
+        size_t const json_maxlen = 200;
+        char* json = calloc(json_maxlen, sizeof(char));
 
         const esp_partition_t *running = esp_ota_get_running_partition();
         esp_app_desc_t running_app_info;
         if (esp_ota_get_partition_description(running, &running_app_info) != ESP_OK)
             strcpy(running_app_info.version, "unknown");
 
-        sprintf(json, "{\"level\":%d,\"lives\":%d,\"state\":\"%s\",\"brightness\":%d,\"fw_version\":\"%s\",\"fw_track\":\"%s\"}",
+        snprintf(json, json_maxlen, "{\"level\":%d,\"lives\":%d,\"state\":\"%s\",\"brightness\":%d,\"volume\":%d,\"fw_version\":\"%s\",\"fw_track\":\"%s\"}",
             game_get_level(), game_get_lives(), game_get_playing_state() ? "playing" : "idle",
-            display_get_brightness(), running_app_info.version, config_firmware_track);
+            display_get_brightness(), config_volume, running_app_info.version, config_firmware_track);
 
         httpd_resp_set_status(req, "200 OK");
         httpd_resp_set_type(req, "application/json");
@@ -158,6 +160,15 @@ esp_err_t httpd_get_handler(httpd_req_t *req) {
         httpd_resp_send(req, json, strlen(json));
 
         free(json);
+    }
+    else if (strcmp(req->uri, "/volume") == 0) {
+        char json[30];
+
+        snprintf(json, sizeof(json), "{\"volume\":%d}", config_volume);
+
+        httpd_resp_set_status(req, "200 OK");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, json, strlen(json));
     }
     else if (strcmp(req->uri, "/play") == 0) {
         xTaskCreate(play_task, "play", 8192, NULL, 5, &http_task);
@@ -249,6 +260,29 @@ esp_err_t httpd_post_handler(httpd_req_t *req) {
             httpd_resp_set_status(req, "400 Bad Request");
             httpd_resp_send(req, NULL, 0);
         }
+        free(value_str);
+    }
+    else if (strcmp(req->uri, "/volume") == 0) {
+        uint16_t const value_maxlen = 10;
+        char* value_str = calloc(value_maxlen, sizeof(char));
+        esp_err_t err;
+
+        err = post_handler(req, value_str, value_maxlen);
+        ESP_LOGI(TAG, "Got value for /volume: %s", value_str);
+
+        char* end = NULL;
+        intmax_t value = strtoimax(value_str, &end, 10);
+
+        if (err == ESP_OK && end != value_str && 0 <= value && value <= MUSIC_MAX_VOLUME) {
+            config_set_volume((uint8_t)value);
+            music_set_volume((uint8_t)value);
+            httpd_resp_set_status(req, "200 OK");
+        }
+        else {
+            ESP_LOGE(TAG, "Volume must be between 0 and %d", MUSIC_MAX_VOLUME);
+            httpd_resp_set_status(req, "400 Bad Request");
+        }
+        httpd_resp_send(req, NULL, 0);
         free(value_str);
     }
     else if (strcmp(req->uri, "/genie") == 0) {

@@ -21,6 +21,7 @@
 #include <driver/ledc.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <math.h>
 #include <string.h>
 
 #include "config.h"
@@ -75,9 +76,14 @@ static const uint32_t freqs[] = {
     66976, 70959, 75178, 79649, 84385, 89402, 94719, 100351                             // 120..127
    };
 
-// Pulse width for every tone, in counts of the 13-bit LEDC timer (8192 = 100%).
+// Pulse width for every tone at full volume, in counts of the 13-bit LEDC timer (8192 = 100%).
 // 4096 is a 50% square wave; 2048 is a thinner, more NES-like 25% pulse.
-#define MUSIC_DUTY 4096
+#define MUSIC_DUTY_MAX 4096
+#define MUSIC_DUTY_FULL_SCALE 8192
+
+// Narrowing the pulse is the volume control: see music_set_volume().
+static uint32_t music_duty = MUSIC_DUTY_MAX;
+static bool amp_unmuted = false;
 
 static ledc_timer_config_t* ledc_timer;
 static ledc_channel_config_t* ledc_channel;
@@ -110,25 +116,25 @@ static inline void music_test_chords(void) {
 
         ESP_LOGD(TAG, "Music note %d: %s %dhz", i, notes[i], freqs[i]);
         ledc_set_freq(ledc_channel[0].speed_mode, ledc_timer[0].timer_num, freqs[i]);
-        ledc_set_duty(ledc_channel[0].speed_mode, ledc_channel[0].channel, MUSIC_DUTY);
+        ledc_set_duty(ledc_channel[0].speed_mode, ledc_channel[0].channel, music_duty);
         ledc_update_duty(ledc_channel[0].speed_mode, ledc_channel[0].channel);
         vTaskDelay(1000 / portTICK_PERIOD_MS * 0.5);
 
         ESP_LOGD(TAG, "Music note %d: %s %dhz, %s %dhz", i, notes[i], freqs[i], notes[i+4], freqs[i+4]);
         ledc_set_freq(ledc_channel[1].speed_mode, ledc_timer[1].timer_num, freqs[i+4]);
-        ledc_set_duty(ledc_channel[1].speed_mode, ledc_channel[1].channel, MUSIC_DUTY);
+        ledc_set_duty(ledc_channel[1].speed_mode, ledc_channel[1].channel, music_duty);
         ledc_update_duty(ledc_channel[1].speed_mode, ledc_channel[1].channel);
         vTaskDelay(1000 / portTICK_PERIOD_MS * 0.5);
 
         ESP_LOGD(TAG, "Music note %d: %s %dhz, %s %dhz, %s %dhz", i, notes[i], freqs[i], notes[i+4], freqs[i+4], notes[i+7], freqs[i+7]);
         ledc_set_freq(ledc_channel[2].speed_mode, ledc_timer[2].timer_num, freqs[i+7]);
-        ledc_set_duty(ledc_channel[2].speed_mode, ledc_channel[2].channel, MUSIC_DUTY);
+        ledc_set_duty(ledc_channel[2].speed_mode, ledc_channel[2].channel, music_duty);
         ledc_update_duty(ledc_channel[2].speed_mode, ledc_channel[2].channel);
         vTaskDelay(1000 / portTICK_PERIOD_MS * 0.5);
 
         ESP_LOGD(TAG, "Music note %d: %s %dhz, %s %dhz, %s %dhz, %s %dhz", i, notes[i], freqs[i], notes[i+4], freqs[i+4], notes[i+7], freqs[i+7], notes[i+12], freqs[i+12]);
         ledc_set_freq(ledc_channel[3].speed_mode, ledc_timer[3].timer_num, freqs[i+12]);
-        ledc_set_duty(ledc_channel[3].speed_mode, ledc_channel[3].channel, MUSIC_DUTY);
+        ledc_set_duty(ledc_channel[3].speed_mode, ledc_channel[3].channel, music_duty);
         ledc_update_duty(ledc_channel[3].speed_mode, ledc_channel[3].channel);
         vTaskDelay(1000 / portTICK_PERIOD_MS * 0.5);
 
@@ -287,7 +293,7 @@ static void music_playnote(byte chan, byte note) {
 
     ESP_LOGD(TAG, "chan: %d\tnote: %s\tfreq: %d", chan, notes[note], freq);
     ledc_set_freq(ledc_channel[chan].speed_mode, ledc_timer[chan].timer_num, freq);
-    ledc_set_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel, MUSIC_DUTY);
+    ledc_set_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel, music_duty);
     ledc_update_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel);
 }
 
@@ -454,15 +460,41 @@ static void music_stopscore(void) {
 
 
 void music_amp_unmute(void) {
-    // Mute is active-low
-    gpio_set_level(MUSIC_AMP_MUTE_GPIO, 1);
+    amp_unmuted = true;
+    // Mute is active-low. Keep the amp off at zero volume so that it doesn't hiss.
+    gpio_set_level(MUSIC_AMP_MUTE_GPIO, music_duty > 0);
 }
 
 
 
 void music_amp_mute(void) {
+    amp_unmuted = false;
     // Mute is active-low
     gpio_set_level(MUSIC_AMP_MUTE_GPIO, 0);
+}
+
+
+// Volume is 0 (silent) to 100 (a 50% square wave), scaled down further by the amp's gain pot.
+// A pulse of width d (0-1) has a fundamental proportional to sin(pi * d), so this picks the
+// width that gives the wanted amplitude. Squaring the volume makes the slider roughly even to
+// the ear (50 is -12 dB, 10 is -40 dB). Notes already sounding keep their old width.
+void music_set_volume(uint8_t volume) {
+    if (volume > MUSIC_MAX_VOLUME)
+        volume = MUSIC_MAX_VOLUME;
+
+    float amplitude = (float)volume / MUSIC_MAX_VOLUME;
+    amplitude *= amplitude;
+    uint32_t duty = lroundf(asinf(amplitude) / (float)M_PI * MUSIC_DUTY_FULL_SCALE);
+    if (duty > MUSIC_DUTY_MAX)
+        duty = MUSIC_DUTY_MAX;
+    if (volume > 0 && duty == 0)
+        duty = 1;
+    music_duty = duty;
+
+    if (amp_unmuted)
+        gpio_set_level(MUSIC_AMP_MUTE_GPIO, music_duty > 0);
+
+    ESP_LOGI(TAG, "Volume %d: duty %lu of %d", volume, (unsigned long)music_duty, MUSIC_DUTY_FULL_SCALE);
 }
 
 
@@ -470,7 +502,7 @@ void music_play_note(music_notes_t note, float time) {
     uint8_t i = (uint8_t)note;
     ESP_LOGI(TAG, "Play note #%d: %s (%dhz) for %0.2f seconds", i, notes[i], freqs[i], time);
     ledc_set_freq(ledc_channel[0].speed_mode, ledc_timer[0].timer_num, freqs[i]);
-    ledc_set_duty(ledc_channel[0].speed_mode, ledc_channel[0].channel, MUSIC_DUTY);
+    ledc_set_duty(ledc_channel[0].speed_mode, ledc_channel[0].channel, music_duty);
     ledc_update_duty(ledc_channel[0].speed_mode, ledc_channel[0].channel);
     vTaskDelay(1000 / portTICK_PERIOD_MS * time);
 }
@@ -574,6 +606,8 @@ void music_init(void) {
         esp_err_t err = ledc_channel_config(&ledc_channel[i]);
         ESP_LOGE(TAG, "ledc_channel_config[%d]: %d", i, err);
     }
+
+    music_set_volume(config_volume);
 
     ESP_LOGI(TAG, "Init success");
 }

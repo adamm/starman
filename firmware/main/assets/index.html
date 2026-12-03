@@ -25,6 +25,7 @@
             <th>Level</th>
             <th>State</th>
             <th>Brightness</th>
+            <th>Volume</th>
           </tr>
           <tr>
              <td><select id='select-theme' onchange="set_theme()"></select></td>
@@ -32,6 +33,7 @@
              <td><span id="level"></span></td>
              <td><span id="state"></span></td>
              <td><input type="range" min="1" value="0" max="100" id="brightness" onchange="set_brightness()"></td>
+             <td><input type="range" min="0" value="0" max="100" id="volume" onchange="set_volume()"></td>
           </tr>
         </table>
 

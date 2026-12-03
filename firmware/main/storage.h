@@ -25,6 +25,7 @@
 #define STORAGE_DEVICE_TRACK_KEY "device-track"
 #define STORAGE_BRIGHTNESS_KEY "brightness"
 #define STORAGE_THEME_KEY "theme"
+#define STORAGE_VOLUME_KEY "volume"
 
 void storage_init();
 esp_err_t storage_get_str(const char* key, char* value, size_t* len);

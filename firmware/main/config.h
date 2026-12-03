@@ -131,6 +131,14 @@ CONFIG_EXTERN int8_t config_brightness
 #endif
 ;
 
+#define MUSIC_MAX_VOLUME     100
+#define MUSIC_DEFAULT_VOLUME 100
+CONFIG_EXTERN uint8_t config_volume
+#ifdef CONFIG_IMPORT
+= MUSIC_DEFAULT_VOLUME
+#endif
+;
+
 CONFIG_EXTERN uint8_t config_theme
 #ifdef CONFIG_IMPORT
 = 0
@@ -140,6 +148,7 @@ CONFIG_EXTERN uint8_t config_theme
 void config_set_firmware_track(char*);
 void config_set_brightness(int8_t);
 void config_set_theme(uint8_t);
+void config_set_volume(uint8_t);
 void config_save(void);
 void config_init(void);
 
