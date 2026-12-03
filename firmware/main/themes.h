@@ -178,7 +178,7 @@ const theme_t theme_loz[] = {
 const theme_t theme_tet[] = {
     { STAGE_level_1,  tet_theme_a,      patterns_tetris_bright },
     { STAGE_level_2,  tet_theme_b,      patterns_tetris_dim },
-    { STAGE_level_3,  tet_theme_c,      patterns_tetris_gradient },
+    { STAGE_level_3,  tet_sugar_plum,   patterns_tetris_gradient },
     { STAGE_gameover, tet_game_over,    patterns_embers },
 };
 
