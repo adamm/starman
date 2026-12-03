@@ -56,7 +56,7 @@ const theme_t theme_smb[] = {
     { STAGE_level_3,  smb_underwater,   patterns_water },
     { STAGE_level_4,  smb_castle,       patterns_fire },
     { STAGE_block,    smb_block,        patterns_bump },
-    { STAGE_1up,      smb_1up,          patterns_checkers },
+    { STAGE_1up,      smb_1up,          patterns_checker_tunnel },
     { STAGE_powerup,  smb_powerup,      patterns_grow },
     { STAGE_starman,  smb_starman,      patterns_flare },
     { STAGE_warning,  smb_warning,      patterns_beacon },
@@ -64,7 +64,7 @@ const theme_t theme_smb[] = {
     { STAGE_clear,    smb_course_clear, patterns_fireworks },
     { STAGE_death,    smb_death,        patterns_drain },
     { STAGE_gameover, smb_gameover,     patterns_embers },
-    { STAGE_fanfare,  smb_fanfare,      patterns_checkers },
+    { STAGE_fanfare,  smb_fanfare,      patterns_rotozoom },
     { STAGE_ending,   smb_ending,       patterns_kaleidoscope },
 };
 
@@ -74,7 +74,7 @@ const theme_t theme_smb2[] = {
     { STAGE_level_3,  smb2_underworld,  patterns_tunnel },
     { STAGE_level_4,  smb2_boss,        patterns_fire },
     { STAGE_block,    smb_block,        patterns_bump },      // Fallback to SMB
-    { STAGE_1up,      smb_1up,          patterns_checkers },  // Fallback to SMB
+    { STAGE_1up,      smb_1up,          patterns_checker_tunnel },  // Fallback to SMB
     { STAGE_powerup,  smb_powerup,      patterns_grow },      // Fallback to SMB
     { STAGE_starman,  smb_starman,      patterns_flare },     // Fallback to SMB
     { STAGE_warning,  NULL,             NULL },               // There is no time warning in SMB2
@@ -82,7 +82,7 @@ const theme_t theme_smb2[] = {
     { STAGE_clear,    smb2_clear,       patterns_fireworks },
     { STAGE_death,    smb2_death,       patterns_drain },
     { STAGE_gameover, smb2_gameover,    patterns_embers },
-    { STAGE_fanfare,  smb2_fanfare,     patterns_checkers },
+    { STAGE_fanfare,  smb2_fanfare,     patterns_rotozoom },
     { STAGE_ending,   smb2_ending,      patterns_kaleidoscope },
 };
 
@@ -92,7 +92,7 @@ const theme_t theme_smb3[] = {
     { STAGE_level_3,  smb3_underwater,  patterns_water },
     { STAGE_level_4,  smb3_castle,      patterns_fire },
     { STAGE_block,    smb_block,        patterns_bump },      // Fallback to SMB
-    { STAGE_1up,      smb_1up,          patterns_checkers },  // Fallback to SMB
+    { STAGE_1up,      smb_1up,          patterns_checker_tunnel },  // Fallback to SMB
     { STAGE_powerup,  smb_powerup,      patterns_grow },      // Fallback to SMB       
     { STAGE_starman,  smb3_warp_zone,   patterns_flare },
     { STAGE_warning,  smb_warning,      patterns_beacon },    // Fallback to SMB
@@ -100,7 +100,7 @@ const theme_t theme_smb3[] = {
     { STAGE_clear,    smb3_course_clear,patterns_fireworks },
     { STAGE_death,    smb_death,        patterns_drain },     // Fallback to SMB
     { STAGE_gameover, smb3_gameover,    patterns_embers },
-    { STAGE_fanfare,  smb3_fanfare,     patterns_checkers },
+    { STAGE_fanfare,  smb3_fanfare,     patterns_rotozoom },
     { STAGE_ending,   smb3_ending,       patterns_kaleidoscope },
 };
 
@@ -110,7 +110,7 @@ const theme_t theme_smw[] = {
     { STAGE_level_3,  smw_underwater,   patterns_water },
     { STAGE_level_4,  smw_castle,       patterns_fire },
     { STAGE_block,    smb_block,        patterns_bump },      // Fallback to SMB
-    { STAGE_1up,      smb_1up,          patterns_checkers },
+    { STAGE_1up,      smb_1up,          patterns_checker_tunnel },
     { STAGE_powerup,  smb_powerup,      patterns_grow },      // Fallback to SMB
     { STAGE_starman,  smw_bonus,        patterns_flare },
     { STAGE_warning,  smb_warning,      patterns_beacon },    // Fallback to SMB
@@ -118,7 +118,7 @@ const theme_t theme_smw[] = {
     { STAGE_clear,    smw_course_clear, patterns_fireworks },
     { STAGE_death,    smw_death,        patterns_drain },
     { STAGE_gameover, smw_gameover,     patterns_embers },
-    { STAGE_fanfare,  smw_world_clear,  patterns_checkers },
+    { STAGE_fanfare,  smw_world_clear,  patterns_rotozoom },
     { STAGE_ending,   smw_ending,       patterns_kaleidoscope },
 };
 
@@ -128,7 +128,7 @@ const theme_t theme_sm64[] = {
     { STAGE_level_3,  sm64_slide,       patterns_comets },
     { STAGE_level_4,  sm64_bowser,      patterns_fire },
     { STAGE_block,    smb_block,        patterns_bump },      // Fallback to SMB
-    { STAGE_1up,      smb_1up,          patterns_checkers },  // Fallback to SMB
+    { STAGE_1up,      smb_1up,          patterns_checker_tunnel },  // Fallback to SMB
     { STAGE_powerup,  smb_powerup,      patterns_grow },      // Fallback to SMB
     { STAGE_starman,  smb_starman,      patterns_flare },     // Fallback to SMB
  // { STAGE_starman,  sm64_wing_cap,    patterns_flare },   // FIXME: wingcap is too long and tones are bad
@@ -137,7 +137,7 @@ const theme_t theme_sm64[] = {
     { STAGE_clear,    sm64_course_clear, patterns_fireworks },
     { STAGE_death,    smb_death,        patterns_drain },     // Fallback to SMB
     { STAGE_gameover, sm64_gameover,    patterns_embers },
-    { STAGE_fanfare,  sm64_world_clear, patterns_checkers },
+    { STAGE_fanfare,  sm64_world_clear, patterns_rotozoom },
     { STAGE_ending,   sm64_ending,      patterns_kaleidoscope },
 };
 
@@ -147,7 +147,7 @@ const theme_t theme_smbw[] = {
     { STAGE_level_3,  smbw_maw_maw_mouthful, patterns_bars },
     { STAGE_level_4,  smbw_castle_boss,     patterns_fire },
     { STAGE_block,    smb_block,            patterns_bump },      // Fallback to SMB
-    { STAGE_1up,      smb_1up,              patterns_checkers },  // Fallback to SMB
+    { STAGE_1up,      smb_1up,              patterns_checker_tunnel },  // Fallback to SMB
     { STAGE_powerup,  smb_powerup,          patterns_grow },      // Fallback to SMB
     { STAGE_starman,  smbw_wonder_flower,   patterns_flare },
     { STAGE_warning,  NULL,                 NULL },               // There is no time warning
@@ -165,12 +165,12 @@ const theme_t theme_loz[] = {
     { STAGE_level_3,  loz_lost_woods,   patterns_comets },
     { STAGE_level_4,  loz_castle,       patterns_fire },
     { STAGE_block,    smb_block,        patterns_bars },
-    { STAGE_1up,      loz_secret,       patterns_checkers },
+    { STAGE_1up,      loz_secret,       patterns_checker_tunnel },
     { STAGE_success,  loz_treasure_chest, patterns_sword_draw },
     { STAGE_clear,    loz_item,         patterns_sword_raise },
     { STAGE_death,    loz_death,        patterns_drain },
     { STAGE_gameover, loz_gameover,     patterns_embers },
-    { STAGE_fanfare,  loz_get_master_sword, patterns_checkers },
+    { STAGE_fanfare,  loz_get_master_sword, patterns_rotozoom },
     { STAGE_ending,   loz_ending,       patterns_kaleidoscope },
 };
 

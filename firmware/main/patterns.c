@@ -516,6 +516,75 @@ void patterns_checkers(void) {
 }
 
 
+// Squares in a turning checkerboard, from 0 (dark) to 1 (lit), with soft edges
+static float checker(float u, float v) {
+    return anim_fade(-0.15f, 0.15f, sinf(u) * sinf(v));
+}
+
+
+// ROTOZOOM: The classic demoscene rotozoomer.  The checkerboard turns about a point that drifts,
+// scrolls, and slowly zooms between big squares and small.  Notes kick the spin and beats pop the zoom.
+
+static float rotozoom_cos, rotozoom_sin, rotozoom_x, rotozoom_y, rotozoom_u, rotozoom_v;
+
+static void rotozoom_frame(void) {
+    float t = state.seconds;
+    float angle = state.drive * 0.4f + 0.8f * sinf(t * 0.21f);
+    float zoom = 0.58f * expf(0.5f * sinf(t * 0.37f)) * (1.0f - 0.18f * state.hit) * 1.35f;
+
+    rotozoom_cos = cosf(angle) * zoom;
+    rotozoom_sin = sinf(angle) * zoom;
+    rotozoom_x = 2.5f * sinf(t * 0.29f);
+    rotozoom_y = 2.0f * sinf(t * 0.43f + 1.0f);
+    rotozoom_u = t * 0.9f;
+    rotozoom_v = 1.5f * sinf(t * 0.13f);
+}
+
+static float rotozoom_level(const led_t* led) {
+    float dx = led->dx - rotozoom_x, dy = led->dy - rotozoom_y;
+    float u = dx * rotozoom_cos - dy * rotozoom_sin + rotozoom_u;
+    float v = dx * rotozoom_sin + dy * rotozoom_cos + rotozoom_v;
+
+    return 0.06f + (0.45f + 0.4f * state.hit) * checker(u, v);
+}
+
+static const pattern_t rotozoom = { "ROTOZOOM", NULL, rotozoom_frame, rotozoom_level };
+
+void patterns_rotozoom(void) {
+    patterns_begin(&rotozoom);
+}
+
+
+// CHECKER TUNNEL: The checkerboard wrapped into a tunnel shaped like the star, flying inward.
+// Depth is 1 / distance from the centre, measured along the star's outline, and the far end
+// fades into the dark centre where the squares would be too small to see.  Notes speed it up.
+
+#define CHECKER_TUNNEL_SIDES 10 // Squares around the tunnel; must be even for the seam to match
+
+static float checker_tunnel_turn, checker_tunnel_twist;
+
+static void checker_tunnel_frame(void) {
+    checker_tunnel_turn = state.drive * 0.25f + 0.6f * sinf(state.seconds * 0.3f);
+    checker_tunnel_twist = 0.35f * sinf(state.seconds * 0.23f);
+}
+
+static float checker_tunnel_level(const led_t* led) {
+    float depth = 1.5f / (led->outline + 0.1f);
+    float u = (depth + state.drive * 1.2f) * PI;
+    float v = ((led->angle + checker_tunnel_turn) / (2.0f * PI) * CHECKER_TUNNEL_SIDES
+        + depth * checker_tunnel_twist) * PI;
+
+    return 0.04f + ((0.5f + 0.4f * state.hit) * checker(u, v) + 0.15f * state.hit)
+        * anim_fade(0.15f, 0.75f, led->outline);
+}
+
+static const pattern_t checker_tunnel = { "CHECKER_TUNNEL", NULL, checker_tunnel_frame, checker_tunnel_level };
+
+void patterns_checker_tunnel(void) {
+    patterns_begin(&checker_tunnel);
+}
+
+
 // COMETS: Shooting stars over moving ground.  Each melody note is a star; higher notes fly higher.
 // They're kept in separate lanes, as otherwise they blur together.  The ground streams past below,
 // and bass notes shape it as it arrives.
