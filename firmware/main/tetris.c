@@ -79,6 +79,7 @@ static int8_t target_x;
 static uint8_t bag[TYPES];
 static uint8_t bag_left;
 
+static enum tetris_background background;
 static enum state state;
 static float now;
 static float ending;            // Seconds since topping out
@@ -442,8 +443,9 @@ static void act(void) {
 }
 
 
-void tetris_reset(void) {
+void tetris_reset(enum tetris_background style) {
     rotations_init();
+    background = style;
 
     memset(board, 0, sizeof(board));
     memset(row_flash, 0, sizeof(row_flash));
@@ -543,22 +545,36 @@ void tetris_update(float seconds, float time) {
 }
 
 
-float tetris_level(uint8_t x, uint8_t y, float hit, float bass) {
+// The still background around the board, which doesn't follow the music
+static float background_level(uint8_t x, uint8_t y) {
+    switch (background) {
+        case TETRIS_STRIPES:
+            return (x + y) % 4 < 2 ? 0.5f : 0.12f;
+        case TETRIS_DIM:
+            return 0.1f;
+        case TETRIS_GRADIENT:
+        default:
+            return 0.7f * (1.0f - 0.75f * anim_clamp((y - 5) / 10.0f));
+    }
+}
+
+
+float tetris_level(uint8_t x, uint8_t y) {
     int8_t bx = x - LEFT, by = y - TOP;
     bool on_board = bx >= 0 && bx < WIDTH && by >= 0 && by < HEIGHT;
 
     if (!on_board) {
-        // The arms and legs follow the music, and cleared rows burst outward
+        // Cleared rows burst outward into the arms
         if (state != PLAYING)
-            return anim_clamp(0.06f + 0.12f * hit);
+            return background_level(x, y);
         float row = by >= 0 && by < HEIGHT ? row_flash[by] : 0;
-        return anim_clamp(0.12f + 0.14f * hit + (y > 12 ? 0.15f * bass : 0) + 0.75f * row + 0.25f * flash);
+        return anim_clamp(background_level(x, y) + 0.75f * row + 0.25f * flash);
     }
 
-    float v = 0.09f + 0.05f * hit;
+    float v = 0;
     uint8_t c = board[by][bx];
     if (c) {
-        v = shapes[c - 1].level + 0.08f * hit;
+        v = shapes[c - 1].level;
         if (row_shift[by] > 0)
             v *= anim_clamp(1.0f - row_shift[by] * 0.5f);
     }

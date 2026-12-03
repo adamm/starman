@@ -1511,13 +1511,14 @@ void patterns_sword(void) {
 
 
 // TETRIS: The star plays Tetris by itself, moving with each note, until it tops out.  The game
-// itself is in tetris.c.
+// itself is in tetris.c.  Each game has its own still background.
 
+static enum tetris_background tetris_pattern_background;
 static uint32_t tetris_pattern_chords;
 static float tetris_pattern_seconds;
 
 static void tetris_pattern_begin(void) {
-    tetris_reset();
+    tetris_reset(tetris_pattern_background);
     tetris_pattern_chords = 0;
     tetris_pattern_seconds = 0;
 }
@@ -1532,12 +1533,23 @@ static void tetris_pattern_frame(void) {
 }
 
 static float tetris_pattern_level(const led_t* led) {
-    return tetris_level(led->x, led->y, state.hit, state.bass);
+    return tetris_level(led->x, led->y);
 }
 
 static const pattern_t tetris = { "TETRIS", tetris_pattern_begin, tetris_pattern_frame, tetris_pattern_level };
 
-void patterns_tetris(void) {
+void patterns_tetris_dim(void) {
+    tetris_pattern_background = TETRIS_DIM;
+    patterns_begin(&tetris);
+}
+
+void patterns_tetris_gradient(void) {
+    tetris_pattern_background = TETRIS_GRADIENT;
+    patterns_begin(&tetris);
+}
+
+void patterns_tetris_stripes(void) {
+    tetris_pattern_background = TETRIS_STRIPES;
     patterns_begin(&tetris);
 }
 
