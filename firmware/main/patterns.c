@@ -917,6 +917,25 @@ void patterns_embers(void) {
 }
 
 
+// FALLING STARS: Only the shooting stars from COMETS, without the ground, behind the game over text.
+
+static void falling_stars_begin(void) {
+    comets_begin();
+    embers_begin();
+}
+
+static void falling_stars_frame(void) {
+    comets_frame();
+    embers_frame();
+}
+
+static const pattern_t falling_stars = { "FALLING STARS", falling_stars_begin, falling_stars_frame, comets_sky };
+
+void patterns_falling_stars(void) {
+    patterns_begin(&falling_stars);
+}
+
+
 // FIRE: Flames that leap with each note.
 
 static float fire_time, fire_heat;
@@ -1511,14 +1530,17 @@ void patterns_sword(void) {
 
 
 // TETRIS: The star plays Tetris by itself, moving with each note, until it tops out.  The game
-// itself is in tetris.c.  Each game has its own still background.
+// itself is in tetris.c.  The first two games are on a classic board in the body of the star, with
+// a still gradient around it, then fire; the third is on the whole star.
+
+enum tetris_background { TETRIS_GRADIENT, TETRIS_FIRE, TETRIS_NONE };
 
 static enum tetris_background tetris_pattern_background;
 static uint32_t tetris_pattern_chords;
 static float tetris_pattern_seconds;
 
 static void tetris_pattern_begin(void) {
-    tetris_reset(tetris_pattern_background);
+    tetris_reset(tetris_pattern_background == TETRIS_NONE ? TETRIS_STAR : TETRIS_CLASSIC);
     tetris_pattern_chords = 0;
     tetris_pattern_seconds = 0;
 }
@@ -1530,26 +1552,35 @@ static void tetris_pattern_frame(void) {
     }
     tetris_update(state.seconds - tetris_pattern_seconds, state.seconds);
     tetris_pattern_seconds = state.seconds;
+    if (tetris_pattern_background == TETRIS_FIRE)
+        fire_frame();
 }
 
 static float tetris_pattern_level(const led_t* led) {
-    return tetris_level(led->x, led->y);
+    float background = 0;
+    if (!tetris_on_board(led->x, led->y)) {
+        if (tetris_pattern_background == TETRIS_FIRE)
+            background = fire_level(led);
+        else if (tetris_pattern_background == TETRIS_GRADIENT)
+            background = 0.7f * (1.0f - 0.75f * anim_clamp((led->y - 5) / 10.0f));
+    }
+    return tetris_level(led->x, led->y, background);
 }
 
 static const pattern_t tetris = { "TETRIS", tetris_pattern_begin, tetris_pattern_frame, tetris_pattern_level };
 
-void patterns_tetris_bright(void) {
-    tetris_pattern_background = TETRIS_BRIGHT;
-    patterns_begin(&tetris);
-}
-
-void patterns_tetris_dim(void) {
-    tetris_pattern_background = TETRIS_DIM;
-    patterns_begin(&tetris);
-}
-
 void patterns_tetris_gradient(void) {
     tetris_pattern_background = TETRIS_GRADIENT;
+    patterns_begin(&tetris);
+}
+
+void patterns_tetris_fire(void) {
+    tetris_pattern_background = TETRIS_FIRE;
+    patterns_begin(&tetris);
+}
+
+void patterns_tetris_star(void) {
+    tetris_pattern_background = TETRIS_NONE;
     patterns_begin(&tetris);
 }
 

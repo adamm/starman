@@ -19,26 +19,68 @@
 #include <string.h>
 
 #include "anim.h"
+#include "display.h"
 #include "random.h"
 #include "tetris.h"
 
-// The board fills the body of the star.  Pieces enter at its top point.
-#define WIDTH       10
-#define HEIGHT      12
-#define LEFT        3       // Display column of the board's left edge
-#define TOP         1       // Display row of the board's top
+// Everything is in display coordinates.  A cell is a place that can hold a block.  Above the
+// board is open sky: pieces pass through it, but one that comes to rest there tops out.  Anything
+// else is a wall.
+//
+// TETRIS_CLASSIC: a 10x12 board in the body of the star, from column 3 and row 1, including the
+// cells of its top rows that have no LED.  The sky is above it.
+//
+// TETRIS_STAR: the whole star.  The cells are the LEDs and the eyes, whose blocks are there but
+// unlit.  Above the arms (rows 0 to 4), the gaps are sky.
+#define SIZE        16
+#define CLASSIC_LEFT    3
+#define CLASSIC_RIGHT   12
+#define CLASSIC_TOP     1
+#define CLASSIC_BOTTOM  12
+#define STAR_SKY_ROWS   5
 
 #define TYPES       7
-#define END_SECONDS 30.0f   // When the game tops out, on average
-#define END_SPREAD  10.0f   // ... give or take half of this
-#define GIVE_UP     30.0f   // Seconds after that to top out regardless
+#define GIVE_UP     30.0f   // Seconds after the planned end to top out regardless
 #define GRAVITY     0.6f    // Seconds without a note before the piece moves anyway, at first
 #define SPEEDUP     1.05f   // How much faster the music and gravity get every 10 seconds
-#define CLEAR_SECONDS  0.22f
+#define CLEAR_BLINK_SECONDS 0.10f // Full rows blink on and off for this long each, before they clear
+#define CLEAR_BLINKS   4
 #define STUCK_SECONDS  0.5f // The last piece flickers, then the curtain rises
 #define CURTAIN_ROW_SECONDS 0.07f
 
+// When the game tops out, on average, give or take half the spread
+static const struct {
+    float end_seconds;
+    float end_spread;
+} timing[] = {
+    [TETRIS_CLASSIC] = { 30.0f, 10.0f },
+    [TETRIS_STAR] = { 50.0f, 16.0f },
+};
+
+// The bot isn't a perfect player.  It weighs each spot loosely, rarely bothers to tuck a piece
+// under an overhang, picks among the decent spots rather than always the best (more evenly as
+// TEMPERATURE grows), and now and then just blunders.
+#define W_LANDING   4.5f
+#define W_ROWS      2.4f    // Row transitions
+#define W_COLUMNS   6.0f    // Column transitions
+#define W_HOLES     4.0f
+#define W_WELLS     2.0f
+#define W_TUCKS     3.0f    // Each sideways move or turn under something
+#define W_CLEARED   3.4f
+#define TEMPERATURE 3.0f
+#define BLUNDER     0.08f   // Chance of a random pick among the better 40% of spots
+
+// Every position a piece's box can be in, for searching where it can go
+#define X_OFFSET    4
+#define Y_OFFSET    4
+#define SPAN        24
+#define STATES      (4 * SPAN * SPAN)
+#define NO_STATE    0xFFFF
+#define MAX_PLACES  512
+#define MAX_PATH    128
+
 enum state { PLAYING, CURTAIN, TOPPED };
+enum move { MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_TURN };
 
 typedef struct {
     int8_t x;
@@ -53,6 +95,12 @@ typedef struct {
     float shown_x;  // Where it's drawn, as it glides toward x and y
     float shown_y;
 } piece_t;
+
+typedef struct {
+    uint16_t state;
+    uint8_t tucks;
+    float score;
+} place_t;
 
 // Box size, the cells in the first rotation, and the brightness once settled
 static const struct {
@@ -69,34 +117,57 @@ static const struct {
     { 3, { { 2, 0 }, { 0, 1 }, { 1, 1 }, { 2, 1 } }, 0.50f },   // L
 };
 
+static const int8_t kicks[] = { 0, -1, 1, -2, 2 };
+
+// The order the search tries moves in, which decides the path among equally good ones.  On the
+// classic board pieces turn and slide at the top, then drop; on the star they drop into the top
+// point first, so that they're seen.
+static const uint8_t move_order[][4] = {
+    [TETRIS_CLASSIC] = { MOVE_TURN, MOVE_LEFT, MOVE_RIGHT, MOVE_DOWN },
+    [TETRIS_STAR] = { MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_TURN },
+};
+
 static cell_t rotations[TYPES][4][4];
 
+static enum tetris_board kind;
+static bool cell[SIZE][SIZE];       // Can hold a block
+static bool counts[SIZE][SIZE];     // Must be filled to clear its row
+static uint8_t row_counts[SIZE];
+static int8_t sky_left, sky_right, sky_rows;
+static int8_t top_row, bottom_row;  // Of the board, for the curtain
+
 // Each cell is 0 when empty, or 1 + the type of the piece that filled it
-static uint8_t board[HEIGHT][WIDTH];
+static uint8_t board[SIZE][SIZE];
 static piece_t piece;
 static bool has_piece;
-static uint8_t target_rot;
-static int8_t target_x;
+static uint8_t path[MAX_PATH];      // The moves left to get the piece where it's going
+static uint8_t path_length, path_next;
 static uint8_t bag[TYPES];
 static uint8_t bag_left;
 
-static enum tetris_background background;
 static enum state state;
 static float now;
 static float ending;            // Seconds since topping out
 static float drop_timer;
 static float end_at, ramp_at;   // When to top out, and when to begin struggling toward it
-static float ramp_height;       // Stack height when the struggle began, or negative before
 static uint16_t lines, pieces;
 
 static bool clearing;
 static float clearing_seconds;
-static bool full_rows[HEIGHT];
+static bool full_rows[SIZE];
 
-static float flash;
-static float row_flash[HEIGHT];
-static float row_shift[HEIGHT];
-static float lock_flash[HEIGHT][WIDTH];
+static float row_shift[SIZE];
+static float lock_flash[SIZE][SIZE];
+
+// For searching where the piece can go
+static uint8_t seen[STATES];        // 0, 1 once reached, or 2 when reachable with another tuck
+static uint16_t parent[STATES];
+static uint8_t parent_move[STATES];
+static uint16_t queue[STATES];
+static uint16_t later[STATES];      // Reachable with one more tuck
+static place_t places[MAX_PLACES];
+static uint8_t after[SIZE][SIZE];
+static int8_t first_solid[SIZE];    // The highest solid row in each column
 
 // Worked out at the end of each update, for drawing
 static cell_t ghost[4];
@@ -128,30 +199,86 @@ static void rotations_init(void) {
 }
 
 
-static void cells_of(const piece_t* p, uint8_t rot, int8_t x, int8_t y, cell_t cells[4]) {
-    for (uint8_t i = 0; i < 4; i++) {
-        cells[i].x = rotations[p->type][rot][i].x + x;
-        cells[i].y = rotations[p->type][rot][i].y + y;
+static void board_init(enum tetris_board board_kind) {
+    kind = board_kind;
+    for (uint8_t y = 0; y < SIZE; y++) {
+        row_counts[y] = 0;
+        for (uint8_t x = 0; x < SIZE; x++) {
+            if (kind == TETRIS_CLASSIC) {
+                cell[y][x] = x >= CLASSIC_LEFT && x <= CLASSIC_RIGHT && y >= CLASSIC_TOP && y <= CLASSIC_BOTTOM;
+                counts[y][x] = cell[y][x];
+            }
+            else {
+                // The eyes are the gaps in the middle of rows 6 to 8
+                bool eye = y >= 6 && y <= 8 && x > 0 && x < SIZE - 1 && LED_LUT[y][x - 1] && LED_LUT[y][x + 1];
+                counts[y][x] = LED_LUT[y][x] > 0;
+                cell[y][x] = counts[y][x] || eye;
+            }
+            row_counts[y] += counts[y][x];
+        }
+    }
+
+    if (kind == TETRIS_CLASSIC) {
+        sky_left = CLASSIC_LEFT;
+        sky_right = CLASSIC_RIGHT;
+        sky_rows = CLASSIC_TOP;
+        top_row = CLASSIC_TOP;
+        bottom_row = CLASSIC_BOTTOM;
+    }
+    else {
+        sky_left = 0;
+        sky_right = SIZE - 1;
+        sky_rows = STAR_SKY_ROWS;
+        top_row = 0;
+        bottom_row = SIZE - 1;
     }
 }
 
 
-// Whether the cells overlap the walls, floor, or settled pieces.  Above the board is open.
-static bool hits(uint8_t b[HEIGHT][WIDTH], const cell_t cells[4]) {
+static bool is_cell(int8_t x, int8_t y) {
+    return x >= 0 && x < SIZE && y >= 0 && y < SIZE && cell[y][x];
+}
+
+
+static bool is_sky(int8_t x, int8_t y) {
+    return x >= sky_left && x <= sky_right && y < sky_rows && !is_cell(x, y);
+}
+
+
+// Whether a block can pass through this cell, if it's empty
+static bool open(int8_t x, int8_t y) {
+    return is_cell(x, y) || is_sky(x, y);
+}
+
+
+static void cells_of(uint8_t type, uint8_t rot, int8_t x, int8_t y, cell_t cells[4]) {
     for (uint8_t i = 0; i < 4; i++) {
-        if (cells[i].x < 0 || cells[i].x >= WIDTH || cells[i].y >= HEIGHT)
+        cells[i].x = rotations[type][rot][i].x + x;
+        cells[i].y = rotations[type][rot][i].y + y;
+    }
+}
+
+
+static bool hits(uint8_t rot, int8_t x, int8_t y) {
+    cell_t cells[4];
+    cells_of(piece.type, rot, x, y, cells);
+    for (uint8_t i = 0; i < 4; i++) {
+        if (!open(cells[i].x, cells[i].y))
             return true;
-        if (cells[i].y >= 0 && b[cells[i].y][cells[i].x])
+        if (cells[i].y >= 0 && board[cells[i].y][cells[i].x])
             return true;
     }
     return false;
 }
 
 
-static bool piece_hits(uint8_t rot, int8_t x, int8_t y) {
-    cell_t cells[4];
-    cells_of(&piece, rot, x, y, cells);
-    return hits(board, cells);
+// The column the piece moves to when it turns, or SIZE if it can't
+static int8_t turn_x(uint8_t rot, int8_t x, int8_t y) {
+    for (uint8_t i = 0; i < sizeof(kicks); i++) {
+        if (!hits((rot + 1) % 4, x + kicks[i], y))
+            return x + kicks[i];
+    }
+    return SIZE;
 }
 
 
@@ -172,147 +299,319 @@ static uint8_t next_type(void) {
 }
 
 
-static uint8_t stack_height(uint8_t b[HEIGHT][WIDTH], uint8_t heights[WIDTH]) {
-    uint8_t highest = 0;
-    for (uint8_t x = 0; x < WIDTH; x++) {
-        heights[x] = 0;
-        for (uint8_t y = 0; y < HEIGHT; y++) {
-            if (b[y][x]) {
-                heights[x] = HEIGHT - y;
-                break;
-            }
-        }
-        if (heights[x] > highest)
-            highest = heights[x];
-    }
-    return highest;
-}
-
-
-static bool row_full(const uint8_t row[WIDTH]) {
-    for (uint8_t x = 0; x < WIDTH; x++) {
-        if (!row[x])
+static bool row_full(uint8_t b[SIZE][SIZE], uint8_t y) {
+    if (!row_counts[y])
+        return false;
+    for (uint8_t x = 0; x < SIZE; x++) {
+        if (counts[y][x] && !b[y][x])
             return false;
     }
     return true;
 }
 
 
-// Score dropping the piece from where it is with the given rotation and column.  Returns false if
-// it can't go there.
-static bool evaluate(uint8_t rot, int8_t x, float* score) {
-    static uint8_t after[HEIGHT][WIDTH];
-    cell_t cells[4];
-    int8_t y = piece.y;
-
-    if (piece_hits(rot, x, y))
-        return false;
-    while (!piece_hits(rot, x, y + 1))
-        y++;
-    cells_of(&piece, rot, x, y, cells);
-    for (uint8_t i = 0; i < 4; i++) {
-        if (cells[i].y < 0)
-            return false;
-    }
-
-    // Place it and clear any rows it fills
-    memcpy(after, board, sizeof(board));
-    for (uint8_t i = 0; i < 4; i++)
-        after[cells[i].y][cells[i].x] = 1;
+// Clear full rows.  Everything above falls a row, except blocks with no cell to fall into.
+static uint8_t clear_rows(uint8_t b[SIZE][SIZE]) {
     uint8_t cleared = 0;
-    for (int8_t row = HEIGHT - 1; row >= 0; ) {
-        if (row_full(after[row])) {
-            memmove(&after[1], &after[0], row * sizeof(after[0]));
-            memset(&after[0], 0, sizeof(after[0]));
+    for (int8_t y = SIZE - 1; y >= 0; ) {
+        if (row_full(b, y)) {
+            for (int8_t r = y; r > 0; r--) {
+                for (uint8_t x = 0; x < SIZE; x++)
+                    b[r][x] = cell[r][x] ? b[r - 1][x] : 0;
+            }
+            memset(b[0], 0, SIZE);
             cleared++;
         }
         else {
-            row--;
+            y--;
         }
     }
-
-    uint8_t heights[WIDTH];
-    uint8_t highest = stack_height(after, heights);
-    uint16_t holes = 0, total = 0, bumps = 0;
-    for (uint8_t col = 0; col < WIDTH; col++) {
-        for (uint8_t row = HEIGHT - heights[col]; row < HEIGHT; row++) {
-            if (!after[row][col])
-                holes++;
-        }
-        total += heights[col];
-        if (col > 0)
-            bumps += abs(heights[col] - heights[col - 1]);
-    }
-
-    float s;
-    if (ramp_height >= 0) {
-        // Struggling: aim the stack at a height that reaches the top at end_at
-        float u = (now - ramp_at) / (end_at - ramp_at);
-        float goal = ramp_height + (HEIGHT + 1 - ramp_height) * u;
-        s = -1.4f * fabsf(highest - goal) + 0.5f * cleared - 0.2f * holes - 0.1f * bumps + random_float() * 0.6f
-            - (u < 0.85f && highest >= HEIGHT - 2 ? 20.0f : 0.0f);
-
-        // Out of time: pile up under the spawn point
-        if (u >= 0.85f) {
-            s = 0;
-            for (uint8_t i = 0; i < 4; i++)
-                s -= cells[i].y + 0.4f * fabsf(cells[i].x - (WIDTH - 1) / 2.0f);
-            s += random_float();
-        }
-    }
-    else {
-        // Playing well
-        float over = fmaxf(0, highest - HEIGHT / 2.0f);
-        s = -0.51f * total + 0.76f * cleared - 0.36f * holes - 0.18f * bumps - 0.3f * over * over + random_float() * 0.2f;
-        if (highest >= HEIGHT - 4)
-            s -= 10.0f * (highest - HEIGHT + 5);
-    }
-
-    *score = s;
-    return true;
+    return cleared;
 }
 
 
-static void choose_target(void) {
-    bool found = false;
-    float best = 0;
+// Walls and blocks are solid; the sky isn't
+static bool solid(uint8_t b[SIZE][SIZE], int8_t x, int8_t y) {
+    if (is_cell(x, y))
+        return b[y][x] != 0;
+    return !is_sky(x, y);
+}
 
-    target_rot = piece.rot;
-    target_x = piece.x;
-    for (uint8_t rot = 0; rot < 4; rot++) {
-        for (int8_t x = -3; x < WIDTH + 1; x++) {
-            float s;
-            if (evaluate(rot, x, &s) && (!found || s > best)) {
-                found = true;
-                best = s;
-                target_rot = rot;
-                target_x = x;
+
+// How rough the board is, after Pierre Dellacherie's Tetris player
+static float roughness(uint8_t b[SIZE][SIZE]) {
+    uint16_t row_changes = 0, column_changes = 0, holes = 0, wells = 0;
+
+    for (uint8_t y = 0; y < SIZE; y++) {
+        if (!row_counts[y])
+            continue;
+        bool prev = true;
+        for (uint8_t x = 0; x <= SIZE; x++) {
+            bool filled = x >= SIZE || !cell[y][x] || b[y][x];
+            row_changes += filled != prev;
+            prev = filled;
+        }
+    }
+
+    for (int8_t x = 0; x < SIZE; x++) {
+        bool prev = false, covered = false;
+        uint8_t run = 0;
+        for (int8_t y = 0; y <= SIZE; y++) {
+            bool filled = solid(b, x, y);
+            column_changes += filled != prev;
+            prev = filled;
+            if (y >= SIZE)
+                break;
+            if (!cell[y][x]) {
+                covered = false;
+                run = 0;
+            }
+            else if (b[y][x]) {
+                covered = true;
+                run = 0;
+            }
+            else {
+                holes += covered;
+                if (solid(b, x - 1, y) && solid(b, x + 1, y))
+                    wells += ++run;
+                else
+                    run = 0;
             }
         }
     }
+
+    return W_ROWS * row_changes + W_COLUMNS * column_changes + W_HOLES * holes + W_WELLS * wells;
+}
+
+
+static uint16_t state_of(uint8_t rot, int8_t x, int8_t y) {
+    return (rot * SPAN + x + X_OFFSET) * SPAN + y + Y_OFFSET;
+}
+
+static void unpack(uint16_t s, uint8_t* rot, int8_t* x, int8_t* y) {
+    *y = s % SPAN - Y_OFFSET;
+    *x = (s / SPAN) % SPAN - X_OFFSET;
+    *rot = s / (SPAN * SPAN);
+}
+
+
+// Whether anything solid is above the piece, so that moving it there is a tuck
+static bool under_something(uint16_t s) {
+    cell_t cells[4];
+    uint8_t rot;
+    int8_t x, y;
+    unpack(s, &rot, &x, &y);
+    cells_of(piece.type, rot, x, y, cells);
+    for (uint8_t i = 0; i < 4; i++) {
+        if (cells[i].x >= 0 && cells[i].x < SIZE && first_solid[cells[i].x] < cells[i].y)
+            return true;
+    }
+    return false;
+}
+
+
+// Find every place the piece can come to rest, and how to get there with the fewest tucks: moves
+// sideways or turns under something.  Searches breadth first, one round for each tuck.  Returns
+// how many places there are.
+static uint16_t find_places(void) {
+    uint16_t found = 0, later_count = 0;
+    uint8_t tucks = 0;
+
+    for (int8_t x = 0; x < SIZE; x++) {
+        first_solid[x] = SIZE;
+        for (int8_t y = 0; y < SIZE; y++) {
+            if (solid(board, x, y)) {
+                first_solid[x] = y;
+                break;
+            }
+        }
+    }
+
+    memset(seen, 0, sizeof(seen));
+    uint16_t start = state_of(piece.rot, piece.x, piece.y);
+    seen[start] = 1;
+    parent[start] = NO_STATE;
+    uint16_t head = 0, tail = 0;
+    queue[tail++] = start;
+
+    for (;;) {
+        while (head < tail) {
+            uint16_t s = queue[head++];
+            uint8_t rot;
+            int8_t x, y;
+            unpack(s, &rot, &x, &y);
+
+            for (uint8_t i = 0; i < 4; i++) {
+                uint8_t m = move_order[kind][i];
+                uint8_t r2 = rot;
+                int8_t x2 = x, y2 = y;
+                if (m == MOVE_DOWN) {
+                    y2++;
+                    if (hits(r2, x2, y2)) {
+                        if (found < MAX_PLACES)
+                            places[found++] = (place_t) { s, tucks, 0 };
+                        continue;
+                    }
+                }
+                else if (m == MOVE_TURN) {
+                    x2 = turn_x(rot, x, y);
+                    if (x2 == SIZE)
+                        continue;
+                    r2 = (rot + 1) % 4;
+                }
+                else {
+                    x2 += m == MOVE_LEFT ? -1 : 1;
+                    if (hits(r2, x2, y2))
+                        continue;
+                }
+
+                uint16_t s2 = state_of(r2, x2, y2);
+                if (seen[s2] == 1)
+                    continue;
+                if (m != MOVE_DOWN && (under_something(s) || under_something(s2))) {
+                    // Only if it can't be reached in this round without one
+                    if (!seen[s2]) {
+                        seen[s2] = 2;
+                        parent[s2] = s;
+                        parent_move[s2] = m;
+                        later[later_count++] = s2;
+                    }
+                    continue;
+                }
+                seen[s2] = 1;
+                parent[s2] = s;
+                parent_move[s2] = m;
+                queue[tail++] = s2;
+            }
+        }
+
+        // The next round begins from what one more tuck reaches
+        if (later_count == 0)
+            break;
+        tucks++;
+        head = tail = 0;
+        for (uint16_t i = 0; i < later_count; i++) {
+            if (seen[later[i]] == 2) {
+                seen[later[i]] = 1;
+                queue[tail++] = later[i];
+            }
+        }
+        later_count = 0;
+    }
+    return found;
+}
+
+
+// Score dropping the piece at a place it can rest
+static float evaluate(const place_t* place, float u) {
+    cell_t cells[4];
+    uint8_t rot;
+    int8_t x, y;
+    bool sky = false;
+    float landing = 0;
+
+    unpack(place->state, &rot, &x, &y);
+    cells_of(piece.type, rot, x, y, cells);
+    memcpy(after, board, sizeof(board));
+    for (uint8_t i = 0; i < 4; i++) {
+        if (is_cell(cells[i].x, cells[i].y))
+            after[cells[i].y][cells[i].x] = 1;
+        else
+            sky = true;
+        landing += cells[i].y / 4.0f;   // Bigger is lower
+    }
+
+    uint8_t cleared = sky ? 0 : clear_rows(after);
+    float s = W_LANDING * landing / SIZE * 4 + W_CLEARED * cleared - roughness(after) - W_TUCKS * place->tucks;
+    if (u > 0) {
+        // Struggling: get sloppier and stack upward, so that it tops out near end_at
+        s = s * (1 - fminf(1, u) * 0.85f) - u * 30 * landing / SIZE + random_float() * 25 * u;
+    }
+    if (sky)
+        s += u >= 1 ? 50 : -1000;
+    return s;
+}
+
+
+// Choose where the piece goes, and plan the moves to get it there.  Returns false if it can't
+// go anywhere.
+static bool choose_target(void) {
+    float u = now > ramp_at ? fminf(1.3f, (now - ramp_at) / (end_at - ramp_at)) : 0;
+    uint16_t count = find_places();
+    if (count == 0)
+        return false;
+
+    // Score them, then sort them best first, keeping ties in the order they were found
+    for (uint16_t i = 0; i < count; i++)
+        places[i].score = evaluate(&places[i], u);
+    for (uint16_t i = 1; i < count; i++) {
+        place_t p = places[i];
+        int16_t j = i - 1;
+        while (j >= 0 && places[j].score < p.score) {
+            places[j + 1] = places[j];
+            j--;
+        }
+        places[j + 1] = p;
+    }
+
+    uint16_t pick = 0;
+    if (random_float() < BLUNDER && places[0].score > -500) {
+        uint16_t ok = 0;
+        while (ok < count && places[ok].score > -500)
+            ok++;
+        uint16_t pool = (uint16_t)ceilf(ok * 0.4f);
+        if (pool < 1)
+            pool = 1;
+        pick = (uint16_t)floorf(random_float() * pool);
+    }
+    else {
+        float total = 0;
+        for (uint16_t i = 0; i < count; i++)
+            total += expf((places[i].score - places[0].score) / TEMPERATURE);
+        float r = random_float() * total;
+        uint16_t i;
+        for (i = 0; i < count; i++) {
+            r -= expf((places[i].score - places[0].score) / TEMPERATURE);
+            if (r <= 0)
+                break;
+        }
+        pick = i < count ? i : 0;   // Rounding left some over
+    }
+
+    // Walk back from there to where the piece is now
+    uint16_t s = places[pick].state;
+    uint8_t n = 0;
+    for (uint16_t t = s; parent[t] != NO_STATE; t = parent[t])
+        n++;
+    if (n > MAX_PATH)
+        n = MAX_PATH;
+    path_length = n;
+    path_next = 0;
+    for (uint16_t t = s; parent[t] != NO_STATE && n > 0; t = parent[t])
+        path[--n] = parent_move[t];
+    return true;
 }
 
 
 static bool spawn(void) {
     piece.type = next_type();
     piece.rot = 0;
-    piece.x = (WIDTH - shapes[piece.type].size) / 2;
-    // Its top row enters at the top of the board
-    int8_t top = HEIGHT;
+    piece.x = SIZE / 2 - (shapes[piece.type].size + 1) / 2;
+    // On the classic board it begins in the top row; on the star, just above the top point
+    int8_t top = SIZE;
     for (uint8_t i = 0; i < 4; i++) {
         if (shapes[piece.type].cells[i].y < top)
             top = shapes[piece.type].cells[i].y;
     }
-    piece.y = -top;
+    piece.y = (kind == TETRIS_CLASSIC ? CLASSIC_TOP : -1) - top;
     piece.shown_x = piece.x;
     piece.shown_y = piece.y - 1;
     has_piece = true;
     pieces++;
 
-    if (piece_hits(piece.rot, piece.x, piece.y))
+    if (hits(piece.rot, piece.x, piece.y))
         return false;
-    choose_target();
-    return true;
+    return choose_target();
 }
 
 
@@ -326,9 +625,9 @@ static void lock(void) {
     cell_t cells[4];
     bool above = false;
 
-    cells_of(&piece, piece.rot, piece.x, piece.y, cells);
+    cells_of(piece.type, piece.rot, piece.x, piece.y, cells);
     for (uint8_t i = 0; i < 4; i++) {
-        if (cells[i].y >= 0) {
+        if (is_cell(cells[i].x, cells[i].y)) {
             board[cells[i].y][cells[i].x] = piece.type + 1;
             lock_flash[cells[i].y][cells[i].x] = 1.0f;
         }
@@ -339,52 +638,37 @@ static void lock(void) {
     has_piece = false;
 
     uint8_t full = 0;
-    for (uint8_t y = 0; y < HEIGHT; y++) {
-        full_rows[y] = row_full(board[y]);
-        if (full_rows[y]) {
-            full++;
-            row_flash[y] = 1.0f;
-        }
+    for (uint8_t y = 0; y < SIZE; y++) {
+        full_rows[y] = row_full(board, y);
+        full += full_rows[y];
     }
 
-    if (full > 0) {
+    // Full rows blink while nothing moves, then clear
+    if (above)
+        top_out();
+    else if (full > 0) {
         clearing = true;
         clearing_seconds = 0;
-        flash = fminf(1.0f, 0.4f + 0.15f * full);
     }
-    else if (above || !spawn()) {
+    else if (!spawn()) {
         top_out();
     }
 }
 
 
 static void finish_clear(void) {
-    uint8_t kept[HEIGHT][WIDTH];
-    uint8_t shift[HEIGHT];
-    int8_t to = HEIGHT - 1;
-
-    // Rows above each cleared row fall by one
     clearing = false;
-    for (int8_t y = HEIGHT - 1; y >= 0; y--) {
-        if (full_rows[y]) {
-            lines++;
-            continue;
-        }
-        uint8_t fell = 0;
-        for (uint8_t below = y + 1; below < HEIGHT; below++)
-            fell += full_rows[below];
-        memcpy(kept[to], board[y], WIDTH);
-        shift[to] = fell;
-        to--;
-    }
-    for (; to >= 0; to--) {
-        memset(kept[to], 0, WIDTH);
-        shift[to] = 0;
-    }
+    lines += clear_rows(board);
 
-    memcpy(board, kept, sizeof(board));
-    for (uint8_t y = 0; y < HEIGHT; y++)
-        row_shift[y] += shift[y];
+    // Rows that fell dim for a moment
+    for (uint8_t y = 0; y < SIZE; y++) {
+        for (uint8_t below = y + 1; below < SIZE; below++) {
+            if (full_rows[below]) {
+                row_shift[y] += 1;
+                break;
+            }
+        }
+    }
     memset(lock_flash, 0, sizeof(lock_flash));
 
     if (!spawn())
@@ -392,82 +676,81 @@ static void finish_clear(void) {
 }
 
 
-// Rotate, move sideways, or drop one row.  Returns whether the piece moved.
-enum step { STEP_ROTATE, STEP_SIDEWAYS, STEP_DOWN };
-
-static bool step(enum step direction) {
+// Make one move.  Returns whether the piece moved.
+static bool step(uint8_t move) {
     if (!has_piece)
         return false;
 
-    if (direction == STEP_ROTATE) {
-        static const int8_t kicks[] = { 0, -1, 1, -2, 2 };
-        uint8_t rot = (piece.rot + 1) % 4;
-        for (uint8_t i = 0; i < sizeof(kicks); i++) {
-            if (!piece_hits(rot, piece.x + kicks[i], piece.y)) {
-                piece.rot = rot;
-                piece.x += kicks[i];
-                return true;
-            }
-        }
-        target_rot = piece.rot;
-        return false;
-    }
-
-    if (direction == STEP_SIDEWAYS) {
-        int8_t dx = target_x > piece.x ? 1 : -1;
-        if (!piece_hits(piece.rot, piece.x + dx, piece.y)) {
-            piece.x += dx;
+    if (move == MOVE_DOWN) {
+        if (!hits(piece.rot, piece.x, piece.y + 1)) {
+            piece.y++;
             return true;
         }
-        target_x = piece.x;
+        lock();
         return false;
     }
 
-    if (!piece_hits(piece.rot, piece.x, piece.y + 1)) {
-        piece.y++;
+    if (move == MOVE_TURN) {
+        int8_t x = turn_x(piece.rot, piece.x, piece.y);
+        if (x == SIZE)
+            return false;
+        piece.rot = (piece.rot + 1) % 4;
+        piece.x = x;
         return true;
     }
-    lock();
+
+    int8_t dx = move == MOVE_LEFT ? -1 : 1;
+    if (!hits(piece.rot, piece.x + dx, piece.y)) {
+        piece.x += dx;
+        return true;
+    }
     return false;
 }
 
 
-static void act(void) {
-    if (!has_piece || clearing)
-        return;
-    if (piece.rot != target_rot)
-        step(STEP_ROTATE);
-    else if (piece.x != target_x)
-        step(STEP_SIDEWAYS);
-    else if (step(STEP_DOWN))
-        step(STEP_DOWN);
+static uint8_t next_move(void) {
+    return path_next < path_length ? path[path_next++] : MOVE_DOWN;
 }
 
 
-void tetris_reset(enum tetris_background style) {
+// Take the next move toward the target, or two if they're both down
+static void act(void) {
+    if (!has_piece || clearing || state != PLAYING)
+        return;
+    uint8_t move = next_move();
+    if (move == MOVE_DOWN) {
+        bool more = path_next < path_length;
+        if (step(MOVE_DOWN) && !(more && path[path_next] != MOVE_DOWN))
+            step(next_move());
+    }
+    else {
+        step(move);
+    }
+}
+
+
+void tetris_reset(enum tetris_board board_kind) {
     rotations_init();
-    background = style;
+    board_init(board_kind);
 
     memset(board, 0, sizeof(board));
-    memset(row_flash, 0, sizeof(row_flash));
     memset(row_shift, 0, sizeof(row_shift));
     memset(lock_flash, 0, sizeof(lock_flash));
     has_piece = false;
     clearing = false;
     bag_left = 0;
-    flash = 0;
     state = PLAYING;
     now = 0;
     ending = 0;
     drop_timer = 0;
     lines = pieces = 0;
 
-    // Play well until ramp_at, then struggle so that the stack reaches the top around end_at
-    end_at = END_SECONDS + (random_float() - 0.5f) * END_SPREAD;
-    ramp_at = end_at * (0.5f + 0.15f * random_float());
-    ramp_height = -1;
+    // Play loosely until ramp_at, then struggle so that the stack tops out around end_at
+    end_at = timing[kind].end_seconds + (random_float() - 0.5f) * timing[kind].end_spread;
+    ramp_at = end_at * (0.55f + 0.15f * random_float());
 
-    spawn();
+    if (!spawn())
+        top_out();
     tetris_update(0, 0);
 }
 
@@ -485,28 +768,22 @@ float tetris_speed(float seconds) {
 }
 
 void tetris_update(float seconds, float time) {
-    uint8_t heights[WIDTH];
-
     now = time;
-    if (state == PLAYING && ramp_height < 0 && now > ramp_at)
-        ramp_height = stack_height(board, heights);
     if (state == PLAYING && now > end_at + GIVE_UP)
         top_out();
 
-    flash *= expf(-seconds / 0.25f);
-    float shift_fade = expf(-seconds / 0.05f), row_fade = expf(-seconds / 0.1f), lock_fade = expf(-seconds / 0.12f);
-    for (uint8_t y = 0; y < HEIGHT; y++) {
+    float shift_fade = expf(-seconds / 0.05f), lock_fade = expf(-seconds / 0.12f);
+    for (uint8_t y = 0; y < SIZE; y++) {
         row_shift[y] *= shift_fade;
         if (row_shift[y] < 0.01f)
             row_shift[y] = 0;
-        row_flash[y] *= row_fade;
-        for (uint8_t x = 0; x < WIDTH; x++)
+        for (uint8_t x = 0; x < SIZE; x++)
             lock_flash[y][x] *= lock_fade;
     }
 
     if (clearing) {
         clearing_seconds += seconds;
-        if (clearing_seconds > CLEAR_SECONDS)
+        if (clearing_seconds >= 2 * CLEAR_BLINKS * CLEAR_BLINK_SECONDS)
             finish_clear();
     }
 
@@ -518,11 +795,12 @@ void tetris_update(float seconds, float time) {
         }
     }
 
+    uint8_t rows = bottom_row - top_row + 1;
     if (state == CURTAIN) {
         ending += seconds;
         if (ending > STUCK_SECONDS)
             has_piece = false;
-        if (ending > STUCK_SECONDS + HEIGHT * CURTAIN_ROW_SECONDS)
+        if (ending > STUCK_SECONDS + rows * CURTAIN_ROW_SECONDS)
             state = TOPPED;
     }
 
@@ -536,62 +814,51 @@ void tetris_update(float seconds, float time) {
     has_ghost = state == PLAYING && has_piece && !clearing;
     if (has_ghost) {
         int8_t y = piece.y;
-        while (!piece_hits(piece.rot, piece.x, y + 1))
+        while (!hits(piece.rot, piece.x, y + 1))
             y++;
-        cells_of(&piece, piece.rot, piece.x, y, ghost);
+        cells_of(piece.type, piece.rot, piece.x, y, ghost);
     }
 
     // The curtain rises from the bottom once the last piece has flickered, and stays up
     if (state == CURTAIN)
-        curtain_row = HEIGHT - 1 - (int8_t)floorf(fmaxf(0, ending - STUCK_SECONDS) / CURTAIN_ROW_SECONDS);
+        curtain_row = bottom_row - (int8_t)floorf(fmaxf(0, ending - STUCK_SECONDS) / CURTAIN_ROW_SECONDS);
     else
-        curtain_row = state == PLAYING ? HEIGHT : -1;
+        curtain_row = state == PLAYING ? SIZE : -1;
     stuck = state == CURTAIN && ending < STUCK_SECONDS ? 0.5f + 0.5f * cosf(ending * 40.0f) : 1.0f;
 }
 
 
-// The still background around the board, which doesn't follow the music
-static float background_level(uint8_t x, uint8_t y) {
-    switch (background) {
-        case TETRIS_BRIGHT:
-            return 0.75f;
-        case TETRIS_DIM:
-            return 0.1f;
-        case TETRIS_GRADIENT:
-        default:
-            return 0.7f * (1.0f - 0.75f * anim_clamp((y - 5) / 10.0f));
-    }
+bool tetris_on_board(uint8_t x, uint8_t y) {
+    return x < SIZE && y < SIZE && (kind == TETRIS_STAR || cell[y][x]);
 }
 
 
-float tetris_level(uint8_t x, uint8_t y) {
-    int8_t bx = x - LEFT, by = y - TOP;
-    bool on_board = bx >= 0 && bx < WIDTH && by >= 0 && by < HEIGHT;
+float tetris_level(uint8_t x, uint8_t y, float background) {
+    if (x >= SIZE || y >= SIZE)
+        return 0;
 
-    if (!on_board) {
-        // Cleared rows burst outward into the arms
-        if (state != PLAYING)
-            return background_level(x, y);
-        float row = by >= 0 && by < HEIGHT ? row_flash[by] : 0;
-        return anim_clamp(background_level(x, y) + 0.75f * row + 0.25f * flash);
-    }
+    if (!tetris_on_board(x, y))
+        return anim_clamp(background);
+
+    // Full rows blink before they clear: on, off, on, off...
+    if (clearing && full_rows[y])
+        return (int)(clearing_seconds / CLEAR_BLINK_SECONDS) % 2 == 0 ? 1.0f : 0;
 
     float v = 0;
-    uint8_t c = board[by][bx];
+    uint8_t c = board[y][x];
     if (c) {
         v = shapes[c - 1].level;
-        if (row_shift[by] > 0)
-            v *= anim_clamp(1.0f - row_shift[by] * 0.5f);
+        if (row_shift[y] > 0)
+            v *= anim_clamp(1.0f - row_shift[y] * 0.5f);
     }
-    if (by >= curtain_row)
+    if (y >= curtain_row)
         v = fmaxf(v, 0.6f);
-    v = fmaxf(v, row_flash[by]);
-    if (lock_flash[by][bx] > 0)
-        v = fmaxf(v, shapes[c ? c - 1 : 0].level + 0.55f * lock_flash[by][bx]);
+    if (lock_flash[y][x] > 0)
+        v = fmaxf(v, shapes[c ? c - 1 : 0].level + 0.55f * lock_flash[y][x]);
 
     if (has_ghost) {
         for (uint8_t i = 0; i < 4; i++) {
-            if (ghost[i].x == bx && ghost[i].y == by)
+            if (ghost[i].x == x && ghost[i].y == y)
                 v = fmaxf(v, 0.2f);
         }
     }
@@ -599,9 +866,9 @@ float tetris_level(uint8_t x, uint8_t y) {
     // The piece glides between cells, so it lights the LEDs near it in proportion
     if (has_piece) {
         for (uint8_t i = 0; i < 4; i++) {
-            const cell_t* c = &rotations[piece.type][piece.rot][i];
-            float cover = anim_clamp(1.0f - fabsf(piece.shown_x + c->x - bx))
-                        * anim_clamp(1.0f - fabsf(piece.shown_y + c->y - by));
+            const cell_t* p = &rotations[piece.type][piece.rot][i];
+            float cover = anim_clamp(1.0f - fabsf(piece.shown_x + p->x - x))
+                        * anim_clamp(1.0f - fabsf(piece.shown_y + p->y - y));
             if (cover > 0)
                 v = fmaxf(v, cover * stuck);
         }

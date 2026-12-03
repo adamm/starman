@@ -20,22 +20,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// A game of Tetris that plays itself, in time with the music.  It plays well at first, then
-// struggles, until a new piece has nowhere to go about 30 seconds in.  The game is only stepped
-// and drawn by the patterns task, through patterns_tetris(); the music task only checks whether
-// it has topped out.
+// A game of Tetris that plays itself, in time with the music.  It plays loosely and makes
+// mistakes, then struggles, until it tops out.  The game is only stepped and drawn by the patterns
+// task, through the patterns_tetris_*() patterns; the music task only checks whether it has topped
+// out.
 
-// The board is black, and each game has its own still background around it
-enum tetris_background {
-    TETRIS_BRIGHT,      // Every light at 75%
-    TETRIS_DIM,         // Every light at 10%
-    TETRIS_GRADIENT,    // Brightest at the top, fading to a quarter at the bottom
+enum tetris_board {
+    TETRIS_CLASSIC,     // 10x12 in the body of the star, with a background around it; ~30 s
+    TETRIS_STAR,        // The whole star; ~50 s
 };
 
-void tetris_reset(enum tetris_background background);
+void tetris_reset(enum tetris_board board);
 void tetris_chord(void);                    // A group of notes began together
 void tetris_update(float seconds, float now); // Seconds elapsed, and since the game began
-float tetris_level(uint8_t x, uint8_t y);  // Perceived brightness of an LED
+bool tetris_on_board(uint8_t x, uint8_t y);  // Otherwise the background shows
+float tetris_level(uint8_t x, uint8_t y, float background); // Perceived brightness of an LED
 bool tetris_topped_out(void);               // The music should stop
 bool tetris_finished(void);                 // The curtain has covered the board
 float tetris_speed(float seconds);          // Tempo, as a multiple, this long into a game
