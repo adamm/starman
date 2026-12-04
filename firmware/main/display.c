@@ -23,7 +23,6 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "adc.h"
 #include "config.h"
 #include "display.h"
 #include "led1642gw.h"
@@ -31,7 +30,6 @@
 static const char *TAG = "starman-display";
 
 static SemaphoreHandle_t led1642gw_lock = NULL;
-static TaskHandle_t brightness_task = NULL;
 static uint8_t display_gain = DISPLAY_LIGHTS_DEFAULT_GAIN;
 
 
@@ -118,30 +116,6 @@ void display_reset(display_t* display) {
 }
 
 
-static void set_brightness() {
-    uint8_t current_gain = DISPLAY_LIGHTS_DEFAULT_GAIN;
-
-    // Every 5 seconds measure the ambient brightness and update the display gain
-    // when config_brightness is set to auto (-1).  Otherwise, set display gain to
-    // config_brightness directly.
-    for(;;) {
-        if (config_brightness == -1) {
-            uint16_t brightness = adc_get_ambient_light_level();
-            display_gain = (uint8_t)((double)brightness * (double)DISPLAY_LIGHTS_MAX_GAIN / (double)ADC_MAX_AMBIENT_LIGHT_LEVEL);
-        }
-        else {
-            display_gain = config_brightness;
-        }
-
-        if (display_gain != current_gain) {
-            current_gain = display_gain;
-            display_set_brightness(display_gain);
-        }
-        vTaskDelay(5000 / portTICK_RATE_MS);
-    }
-}
-
-
 uint8_t display_get_brightness() {
     return display_gain;
 }
@@ -168,7 +142,7 @@ void display_init(void) {
     led1642gw_init();
     led1642gw_lock = xSemaphoreCreateMutex();
 
-    xTaskCreate(set_brightness, "brightness", 8192, NULL, 0, &brightness_task);
+    display_set_brightness(config_brightness);
 
     ESP_LOGI(TAG, "Init sucessful");
 }

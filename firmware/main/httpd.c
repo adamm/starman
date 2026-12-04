@@ -230,19 +230,15 @@ esp_err_t httpd_post_handler(httpd_req_t *req) {
 
             value = strtoimax(value_str, NULL, base);
 
-            if (value == -1) {
+            if (0 <= value && value <= DISPLAY_LIGHTS_MAX_GAIN) {
                 config_set_brightness((int8_t)value);
-                // Begin automatic brightness setting procedure
-            }
-            else if (0 <= value && value <= DISPLAY_LIGHTS_MAX_GAIN) {
-                config_set_brightness((int8_t)value);
-                display_set_brightness((int8_t)value);
+                display_set_brightness((uint8_t)value);
+                httpd_resp_set_status(req, "200 OK");
             }
             else {
-                // TODO: Return an HTTP error response that brightness must be between -1 and configured max gain
-                ESP_LOGE(TAG, "Brightness must be between -1 and %d", DISPLAY_LIGHTS_MAX_GAIN);
+                ESP_LOGE(TAG, "Brightness must be between 0 and %d", DISPLAY_LIGHTS_MAX_GAIN);
+                httpd_resp_set_status(req, "400 Bad Request");
             }
-            httpd_resp_set_status(req, "200 OK");
             httpd_resp_send(req, NULL, 0);
         }
         else {
