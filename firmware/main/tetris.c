@@ -31,13 +31,15 @@
 // cells of its top rows that have no LED.  The sky is above it.
 //
 // TETRIS_STAR: the whole star.  The cells are the LEDs and the eyes, whose blocks are there but
-// unlit.  Above the arms (rows 0 to 4), the gaps are sky.
+// unlit.  The only sky is just above the top point, so pieces come in through it, and the game
+// ends when it clogs.
 #define SIZE        16
 #define CLASSIC_LEFT    3
 #define CLASSIC_RIGHT   12
 #define CLASSIC_TOP     1
 #define CLASSIC_BOTTOM  12
-#define STAR_SKY_ROWS   5
+#define STAR_SKY_LEFT   5   // Columns of the sky above the top point
+#define STAR_SKY_RIGHT  10
 
 #define TYPES       7
 #define GIVE_UP     30.0f   // Seconds after the planned end to top out regardless
@@ -167,7 +169,7 @@ static uint16_t queue[STATES];
 static uint16_t later[STATES];      // Reachable with one more tuck
 static place_t places[MAX_PLACES];
 static uint8_t after[SIZE][SIZE];
-static int8_t first_solid[SIZE];    // The highest solid row in each column
+static int8_t first_block[SIZE];    // The highest block in each column
 
 // Worked out at the end of each update, for drawing
 static cell_t ghost[4];
@@ -226,9 +228,9 @@ static void board_init(enum tetris_board board_kind) {
         bottom_row = CLASSIC_BOTTOM;
     }
     else {
-        sky_left = 0;
-        sky_right = SIZE - 1;
-        sky_rows = STAR_SKY_ROWS;
+        sky_left = STAR_SKY_LEFT;
+        sky_right = STAR_SKY_RIGHT;
+        sky_rows = 1;
         top_row = 0;
         bottom_row = SIZE - 1;
     }
@@ -395,7 +397,8 @@ static void unpack(uint16_t s, uint8_t* rot, int8_t* x, int8_t* y) {
 }
 
 
-// Whether anything solid is above the piece, so that moving it there is a tuck
+// Whether a block is above the piece, so that moving it there is a tuck.  Walls don't count, or
+// every move into the arms of the star would be one.
 static bool under_something(uint16_t s) {
     cell_t cells[4];
     uint8_t rot;
@@ -403,7 +406,7 @@ static bool under_something(uint16_t s) {
     unpack(s, &rot, &x, &y);
     cells_of(piece.type, rot, x, y, cells);
     for (uint8_t i = 0; i < 4; i++) {
-        if (cells[i].x >= 0 && cells[i].x < SIZE && first_solid[cells[i].x] < cells[i].y)
+        if (cells[i].x >= 0 && cells[i].x < SIZE && first_block[cells[i].x] < cells[i].y)
             return true;
     }
     return false;
@@ -411,17 +414,17 @@ static bool under_something(uint16_t s) {
 
 
 // Find every place the piece can come to rest, and how to get there with the fewest tucks: moves
-// sideways or turns under something.  Searches breadth first, one round for each tuck.  Returns
+// sideways or turns under a block.  Searches breadth first, one round for each tuck.  Returns
 // how many places there are.
 static uint16_t find_places(void) {
     uint16_t found = 0, later_count = 0;
     uint8_t tucks = 0;
 
     for (int8_t x = 0; x < SIZE; x++) {
-        first_solid[x] = SIZE;
+        first_block[x] = SIZE;
         for (int8_t y = 0; y < SIZE; y++) {
-            if (solid(board, x, y)) {
-                first_solid[x] = y;
+            if (board[y][x]) {
+                first_block[x] = y;
                 break;
             }
         }
