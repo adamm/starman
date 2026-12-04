@@ -61,7 +61,7 @@
 // GPIO pin ports
 #define PLAY_GAME_GPIO        1
 
-#define ADC_LIGHT_CHANNEL    ADC1_CHANNEL_3 // GPIO 4
+#define ADC_LIGHT_CHANNEL    ADC_CHANNEL_3 // GPIO 4
 
 #define MUSIC_CHANNEL_1_GPIO 17
 #define MUSIC_CHANNEL_2_GPIO 18

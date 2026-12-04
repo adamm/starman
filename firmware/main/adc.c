@@ -14,36 +14,33 @@
    limitations under the License.
 */
 
-#include <driver/adc.h>
-#include <esp_adc_cal.h>
+#include <esp_adc/adc_oneshot.h>
+#include <esp_adc/adc_cali.h>
+#include <esp_adc/adc_cali_scheme.h>
 #include <esp_log.h>
 
 #include "adc.h"
 #include "config.h"
 
-#if CONFIG_IDF_TARGET_ESP32
-#define ADC_CALIBRATION_SCHEME     ESP_ADC_CAL_VAL_EFUSE_VREF
-#elif CONFIG_IDF_TARGET_ESP32S2
-#define ADC_CALIBRATION_SCHEME     ESP_ADC_CAL_VAL_EFUSE_TP
-#elif CONFIG_IDF_TARGET_ESP32C3
-#define ADC_CALIBRATION_SCHEME     ESP_ADC_CAL_VAL_EFUSE_TP
-#elif CONFIG_IDF_TARGET_ESP32S3
-#define ADC_CALIBRATION_SCHEME     ESP_ADC_CAL_VAL_EFUSE_TP_FIT
-#endif
-
 static const char *TAG = "starman-adc";
-static bool calibration_enabled = false;
-static esp_adc_cal_characteristics_t adc1_chars = {0};
+static adc_oneshot_unit_handle_t adc1_handle = NULL;
+static adc_cali_handle_t adc1_cali_handle = NULL;
 
 
 uint16_t adc_get_ambient_light_level() {
-    uint32_t voltage = 0;
-    int adc_raw = adc1_get_raw(ADC_LIGHT_CHANNEL);
+    int adc_raw = 0;
+    esp_err_t err = adc_oneshot_read(adc1_handle, ADC_LIGHT_CHANNEL, &adc_raw);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "adc_oneshot_read: %s", esp_err_to_name(err));
+        return 0;
+    }
     ESP_LOGD(TAG, "adc_raw  = %d", adc_raw);
 
-    if (calibration_enabled) {
-        voltage = esp_adc_cal_raw_to_voltage(adc_raw, &adc1_chars);
-        ESP_LOGD(TAG, "adc_volt = %d mV", voltage);
+    if (adc1_cali_handle) {
+        int voltage = 0;
+        if (adc_cali_raw_to_voltage(adc1_cali_handle, adc_raw, &voltage) == ESP_OK) {
+            ESP_LOGD(TAG, "adc_volt = %d mV", voltage);
+        }
     }
 
     // The lower the ADC raw value is, the brighter the reading.
@@ -54,22 +51,45 @@ uint16_t adc_get_ambient_light_level() {
 
 
 void adc_init() {
-    esp_err_t err;
+    adc_oneshot_unit_init_cfg_t unit_config = {
+        .unit_id = ADC_UNIT_1,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_config, &adc1_handle));
 
-    err = esp_adc_cal_check_efuse(ADC_CALIBRATION_SCHEME);
+    adc_oneshot_chan_cfg_t channel_config = {
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_LIGHT_CHANNEL, &channel_config));
+
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+    adc_cali_curve_fitting_config_t cali_config = {
+        .unit_id = ADC_UNIT_1,
+        .chan = ADC_LIGHT_CHANNEL,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    esp_err_t err = adc_cali_create_scheme_curve_fitting(&cali_config, &adc1_cali_handle);
+#elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+    adc_cali_line_fitting_config_t cali_config = {
+        .unit_id = ADC_UNIT_1,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    esp_err_t err = adc_cali_create_scheme_line_fitting(&cali_config, &adc1_cali_handle);
+#else
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+#endif
     if (err == ESP_ERR_NOT_SUPPORTED) {
         ESP_LOGW(TAG, "Calibration scheme not supported, skip software calibration");
     } else if (err == ESP_ERR_INVALID_VERSION) {
         ESP_LOGW(TAG, "eFuse not burnt, skip software calibration");
-    } else if (err == ESP_OK) {
-        calibration_enabled = true;
-        esp_adc_cal_characterize(ADC_UNIT_1, ADC_ATTEN_DB_11, ADC_WIDTH_BIT_DEFAULT, 0, &adc1_chars);
-    } else {
-        ESP_LOGE(TAG, "Invalid arg");
+    } else if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Calibration failed: %s", esp_err_to_name(err));
     }
-
-    ESP_ERROR_CHECK(adc1_config_width(ADC_WIDTH_BIT_DEFAULT));
-    ESP_ERROR_CHECK(adc1_config_channel_atten(ADC_LIGHT_CHANNEL, ADC_ATTEN_DB_11));
+    if (err != ESP_OK) {
+        adc1_cali_handle = NULL;
+    }
 
     ESP_LOGI(TAG, "Init sucessful");
 }
