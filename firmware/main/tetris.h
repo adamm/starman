@@ -37,7 +37,9 @@ float tetris_level(uint8_t x, uint8_t y, float background); // Perceived brightn
 bool tetris_topped_out(void);               // The music should stop
 bool tetris_curtain_rising(void);           // The last piece has stopped flickering
 bool tetris_finished(void);                 // The curtain has covered the board
-void tetris_on_clear(void (*callback)(uint8_t lines)); // Called by the patterns task as rows blink
+// Called by the patterns task as each piece locks, with the rows it filled, which start to blink.
+// Not for the piece that tops out.
+void tetris_on_land(void (*callback)(uint8_t lines));
 float tetris_speed(float seconds);          // Tempo, as a multiple, this long into a game
 uint16_t tetris_lines(void);
 uint16_t tetris_pieces(void);

@@ -72,31 +72,37 @@ static void sfx_fade(sfx_t* s, uint16_t ms, uint16_t hz, float from, float to, f
 }
 
 
-// A new random pitch every 2 ms, between low and high, which can sweep from start to end
-static void sfx_noise(sfx_t* s, uint16_t ms, float low_start, float high_start, float sweep, float duty) {
+// A new random pitch every `hold` ms, between low and high, which rise by `sweep` times by the
+// end.  The pulse width fades as in sfx_fade().
+static void sfx_noise(sfx_t* s, uint16_t ms, float low_start, float high_start, float sweep,
+                      uint8_t hold, float from, float to, float power) {
     float hz = 0;
     for (uint16_t i = 0; i < ms; i++) {
-        if (i % 2 == 0) {
-            float rise = powf(sweep, (float)i / ms);
+        float x = (float)i / ms;
+        if (i % hold == 0) {
+            float rise = powf(sweep, x);
             float low = low_start * rise, high = high_start * rise;
             hz = low * powf(high / low, sfx_random(s));
         }
-        sfx_tick(s, hz, duty);
+        sfx_tick(s, hz, to + (from - to) * powf(1.0f - x, power));
     }
 }
 
 
-// A rising burst of noise, then a ding for each line, up a C-major chord
-uint16_t sfx_line_clear(uint8_t lines, music_sfx_tick_t* ticks) {
+// A low rumble that fades, as a piece lands.  Then, if it fills rows, a rising burst of noise and
+// a ding for each line, up a C-major chord.
+uint16_t sfx_land(uint8_t lines, music_sfx_tick_t* ticks) {
     static const uint8_t dings[] = { 96, 100, 103, 108 }; // C7, E7, G7, C8
-    sfx_t s = { .ticks = ticks, .seed = 7 };
+    sfx_t s = { .ticks = ticks, .seed = 21 };
 
-    if (lines < 1)
-        lines = 1;
+    sfx_noise(&s, 100, 50, 150, 1, 3, 0.5f, 0.03f, 1.5f);
+    if (lines == 0)
+        return s.count;
     if (lines > sizeof(dings))
         lines = sizeof(dings);
 
-    sfx_noise(&s, 180, 350, 650, 8, 0.5f);
+    s.seed = 7;
+    sfx_noise(&s, 180, 350, 650, 8, 2, 0.5f, 0.5f, 1);
     for (uint8_t i = 0; i < lines; i++)
         sfx_fade(&s, 90, sfx_midi_hz(dings[i]), 0.5f, 0.05f, 1.5f);
     return s.count;
@@ -109,17 +115,18 @@ uint16_t sfx_crumble(music_sfx_tick_t* ticks) {
 
     for (uint8_t k = 0; k < 10; k++) {
         float top = 3000.0f * powf(150.0f / 3000.0f, k / 9.0f);
-        sfx_noise(&s, 70, top * 0.5f, top, 1, 0.5f * (1.0f - k / 12.0f));
+        float duty = 0.5f * (1.0f - k / 12.0f);
+        sfx_noise(&s, 70, top * 0.5f, top, 1, 2, duty, duty, 1);
         sfx_rest(&s, 20);
     }
     return s.count;
 }
 
 
-// Only the patterns task clears lines and only the game task crumbles, but never at once, so they
+// Only the patterns task lands pieces and only the game task crumbles, but never at once, so they
 // can share the buffer; music_sfx_play() copies it.
-void sfx_play_line_clear(uint8_t lines) {
-    music_sfx_play(buffer, sfx_line_clear(lines, buffer));
+void sfx_play_land(uint8_t lines) {
+    music_sfx_play(buffer, sfx_land(lines, buffer));
 }
 
 

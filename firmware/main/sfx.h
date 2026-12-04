@@ -24,10 +24,10 @@
 // Sound effects, which borrow the last music channel while they play (see music_sfx_play()).
 // Each writes its ticks, at most MUSIC_SFX_MAX_MS, and returns how many.
 
-uint16_t sfx_line_clear(uint8_t lines, music_sfx_tick_t* ticks); // A swoosh, and a ding per line
-uint16_t sfx_crumble(music_sfx_tick_t* ticks);                    // The stack falls apart
+uint16_t sfx_land(uint8_t lines, music_sfx_tick_t* ticks); // A thud, then a swoosh and a ding per line
+uint16_t sfx_crumble(music_sfx_tick_t* ticks);             // The stack falls apart
 
-void sfx_play_line_clear(uint8_t lines);
+void sfx_play_land(uint8_t lines);
 void sfx_play_crumble(void);
 
 #endif

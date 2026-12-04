@@ -532,7 +532,7 @@ void game_tet_start(void) {
     music_settempo(100);
 
     // The song repeats until the game ends
-    tetris_on_clear(sfx_play_line_clear);
+    tetris_on_land(sfx_play_land);
     level_stage->pattern();
     tet_started_us = esp_timer_get_time();
     tet_level_playing = true;
