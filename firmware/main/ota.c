@@ -39,10 +39,16 @@
 #define BUFFSIZE 1024
 #define HASH_LEN 32 /* SHA-256 digest length */
 
+// The firmware server may be slow to answer (it might have to start up first), and wifi can be
+// unreliable just after connecting, so be patient and try more than once.
+#define OTA_TIMEOUT_MS     10000 // Longest wait for the server on each network operation
+#define OTA_ATTEMPTS           4
+#define OTA_RETRY_DELAY_MS  2000 // Wait before the first retry, doubling before each one after
+
 static const char *TAG = "starman-ota";
 
 
-static esp_err_t validate_image_header(esp_app_desc_t *new_app_info, char* server_track, char* device_track)
+static esp_err_t validate_image_header(esp_app_desc_t *new_app_info, const char* server_track, char* device_track)
 {
     int compVersion = 0;
 
@@ -155,54 +161,18 @@ uint8_t ota_init(void) {
 }
 
 
-uint8_t ota_upgrade(void) {
-    char firmware_url[50] = {0};
-    char firmware_track[CONFIG_FIRMWARE_TRACK_MAXLEN] = {0};
-    char device_track[CONFIG_FIRMWARE_TRACK_MAXLEN] = {0};
-    size_t device_track_len;
-    esp_err_t err;
-
-    // Use a copy, as the track could be changed while we're waiting to upgrade.
-    strlcpy(firmware_track, config_firmware_track, sizeof(firmware_track));
-
-    err = storage_get_str(STORAGE_DEVICE_TRACK_KEY, device_track, &device_track_len);
-    if (err != 0 || device_track_len == 0 ||
-        !(strcmp(device_track, CONFIG_FIRMWARE_TRACK_STABLE) == 0 ||
-          strcmp(device_track, CONFIG_FIRMWARE_TRACK_TESTING) == 0 ||
-          strcmp(device_track, CONFIG_FIRMWARE_TRACK_UNSTABLE) == 0)
-       ) {
-        strlcpy(device_track, firmware_track, sizeof(device_track));
-        storage_set_str(STORAGE_DEVICE_TRACK_KEY, firmware_track);
-    }
-    ESP_LOGI(TAG, "Device current firmware track is %s", device_track);
-    ESP_LOGI(TAG, "User Configured firmware track is %s", firmware_track);
-
-    bzero(firmware_url, sizeof(firmware_url));
-    strlcpy(firmware_url, config_firmware_service_url, strlen(config_firmware_service_url) + 1);
-    strlcat(firmware_url, "/firmware/", strlen(firmware_url) + 11);
-    strlcat(firmware_url, firmware_track, strlen(firmware_url) + strlen(firmware_track) + 1);
-    strlcat(firmware_url, ".bin", strlen(firmware_url) + 5);
-    ESP_LOGI(TAG, "Starting OTA: %s", firmware_url);
-
+// Check for an upgrade, and install it if there is one, in which case we reboot rather than return.
+// Returns false if it failed, and is worth trying again.
+static bool ota_attempt(const esp_https_ota_config_t* ota_config, const char* firmware_track, char* device_track) {
     esp_err_t ota_finish_err = ESP_OK;
-    esp_http_client_config_t config = {
-        .url = firmware_url,
-        .timeout_ms = 3000,
-        .keep_alive_enable = true,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-    };
-
-    esp_https_ota_config_t ota_config = {
-        .http_config = &config,
-        .http_client_init_cb = _http_client_init_cb, // Register a callback to be invoked after esp_http_client is initialized
-    };
-
     esp_https_ota_handle_t https_ota_handle = NULL;
     esp_app_desc_t app_desc;
     bool display_ours = false;
+    bool done = false; // Failures are worth retrying unless we find there's nothing to do
+    esp_err_t err;
 
     while (1) {
-        err = esp_https_ota_begin(&ota_config, &https_ota_handle);
+        err = esp_https_ota_begin(ota_config, &https_ota_handle);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "ESP_HTTPS_OTA failed");
             goto ota_end;
@@ -216,6 +186,7 @@ uint8_t ota_upgrade(void) {
         err = validate_image_header(&app_desc, firmware_track, device_track);
         if (err != ESP_OK) {
             // ESP_LOGE(TAG, "image header verification failed");
+            done = true;
             goto ota_abort;
         }
 
@@ -285,7 +256,7 @@ uint8_t ota_upgrade(void) {
         ESP_LOGI(TAG, "ESP_HTTPS_OTA upgrade successful. Rebooting ...");
         vTaskDelay(2000 / portTICK_PERIOD_MS);
         esp_restart();
-        return 1;
+        return true;
     }
 
     // The handle has already been cleaned up, even though it failed.
@@ -302,5 +273,62 @@ ota_abort:
 ota_end:
     if (display_ours)
         sparkle_start();
+    return done;
+}
+
+
+uint8_t ota_upgrade(void) {
+    char firmware_url[50] = {0};
+    char firmware_track[CONFIG_FIRMWARE_TRACK_MAXLEN] = {0};
+    char device_track[CONFIG_FIRMWARE_TRACK_MAXLEN] = {0};
+    size_t device_track_len;
+    esp_err_t err;
+
+    // Use a copy, as the track could be changed while we're waiting to upgrade.
+    strlcpy(firmware_track, config_firmware_track, sizeof(firmware_track));
+
+    err = storage_get_str(STORAGE_DEVICE_TRACK_KEY, device_track, &device_track_len);
+    if (err != 0 || device_track_len == 0 ||
+        !(strcmp(device_track, CONFIG_FIRMWARE_TRACK_STABLE) == 0 ||
+          strcmp(device_track, CONFIG_FIRMWARE_TRACK_TESTING) == 0 ||
+          strcmp(device_track, CONFIG_FIRMWARE_TRACK_UNSTABLE) == 0)
+       ) {
+        strlcpy(device_track, firmware_track, sizeof(device_track));
+        storage_set_str(STORAGE_DEVICE_TRACK_KEY, firmware_track);
+    }
+    ESP_LOGI(TAG, "Device current firmware track is %s", device_track);
+    ESP_LOGI(TAG, "User Configured firmware track is %s", firmware_track);
+
+    bzero(firmware_url, sizeof(firmware_url));
+    strlcpy(firmware_url, config_firmware_service_url, strlen(config_firmware_service_url) + 1);
+    strlcat(firmware_url, "/firmware/", strlen(firmware_url) + 11);
+    strlcat(firmware_url, firmware_track, strlen(firmware_url) + strlen(firmware_track) + 1);
+    strlcat(firmware_url, ".bin", strlen(firmware_url) + 5);
+    ESP_LOGI(TAG, "Starting OTA: %s", firmware_url);
+
+    esp_http_client_config_t config = {
+        .url = firmware_url,
+        .timeout_ms = OTA_TIMEOUT_MS,
+        .keep_alive_enable = true,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+
+    esp_https_ota_config_t ota_config = {
+        .http_config = &config,
+        .http_client_init_cb = _http_client_init_cb, // Register a callback to be invoked after esp_http_client is initialized
+    };
+
+    uint32_t retry_delay_ms = OTA_RETRY_DELAY_MS;
+
+    for (int attempt = 1; !ota_attempt(&ota_config, firmware_track, device_track); attempt++) {
+        if (attempt >= OTA_ATTEMPTS) {
+            ESP_LOGE(TAG, "Giving up on upgrading after %d attempts", attempt);
+            break;
+        }
+        ESP_LOGW(TAG, "Attempt %d of %d to upgrade failed; trying again in %d seconds",
+            attempt, OTA_ATTEMPTS, (int)(retry_delay_ms / 1000));
+        vTaskDelay(retry_delay_ms / portTICK_PERIOD_MS);
+        retry_delay_ms *= 2;
+    }
     return 0;
 }

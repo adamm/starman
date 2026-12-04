@@ -594,7 +594,7 @@ void music_init(void) {
     ESP_ERROR_CHECK(esp_timer_create(&sfx_timer_args, &sfx_timer));
     sfx_lock = xSemaphoreCreateMutex();
 
-    ledc_timer = calloc(sizeof(ledc_timer_config_t), MUSIC_MAX_CHANNELS);
+    ledc_timer = calloc(MUSIC_MAX_CHANNELS, sizeof(ledc_timer_config_t));
 
     ledc_timer[0].duty_resolution = LEDC_TIMER_13_BIT;
     ledc_timer[0].freq_hz = 2000;
@@ -625,7 +625,7 @@ void music_init(void) {
         ESP_LOGE(TAG, "ledc_timer_config[%d]: %d", i, err);
     }
 
-    ledc_channel = calloc(sizeof(ledc_channel_config_t), MUSIC_MAX_CHANNELS);
+    ledc_channel = calloc(MUSIC_MAX_CHANNELS, sizeof(ledc_channel_config_t));
 
     ledc_channel[0].channel = LEDC_CHANNEL_0;
     ledc_channel[0].duty = 0;

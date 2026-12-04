@@ -68,6 +68,12 @@ void config_init() {
     err = storage_get_int8(STORAGE_BRIGHTNESS_KEY, &config_brightness);
     ESP_LOGW(TAG, "%s: %d (%d err)", STORAGE_BRIGHTNESS_KEY, config_brightness, err);
 
+    // -1 was automatic brightness, which has been removed.
+    if (config_brightness < 0 || config_brightness > DISPLAY_LIGHTS_MAX_GAIN) {
+        ESP_LOGW(TAG, "Brightness %d is out of range; using the default instead", config_brightness);
+        config_brightness = DISPLAY_LIGHTS_DEFAULT_GAIN;
+    }
+
     err = storage_get_uint8(STORAGE_THEME_KEY, &config_theme);
     ESP_LOGW(TAG, "%s: %d (%d err)", STORAGE_THEME_KEY, config_theme, err);
 

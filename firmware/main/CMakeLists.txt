@@ -1,6 +1,5 @@
 idf_component_register(SRCS
                     "main.c"
-                    "adc.c"
                     "anim.c"
                     "buttons.c"
                     "config.c"
