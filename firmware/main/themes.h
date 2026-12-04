@@ -166,11 +166,11 @@ const theme_t theme_loz[] = {
     { STAGE_level_4,  loz_castle,       patterns_fire },
     { STAGE_block,    smb_block,        patterns_bars },
     { STAGE_1up,      loz_secret,       patterns_checker_tunnel },
-    { STAGE_success,  loz_treasure_chest, patterns_sword_draw },
-    { STAGE_clear,    loz_item,         patterns_sword_raise },
+    { STAGE_success,  loz_treasure_chest, patterns_chest },
+    { STAGE_clear,    loz_item,         patterns_item },
     { STAGE_death,    loz_death,        patterns_drain },
     { STAGE_gameover, loz_gameover,     patterns_embers },
-    { STAGE_fanfare,  loz_get_master_sword, patterns_rotozoom },
+    { STAGE_fanfare,  loz_get_master_sword, patterns_sword },
     { STAGE_ending,   loz_ending,       patterns_kaleidoscope },
 };
 
