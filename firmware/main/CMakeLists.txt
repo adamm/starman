@@ -16,6 +16,7 @@ idf_component_register(SRCS
                     "ota.c"
                     "patterns.c"
                     "random.c"
+                    "sfx.c"
                     "sparkle.c"
                     "storage.c"
                     "tetris.c"

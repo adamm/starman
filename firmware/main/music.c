@@ -102,6 +102,20 @@ static music_chord_t chord;
 static void music_stepscore(void);
 static void music_stopscore(void);
 
+// A sound effect borrows the last channel from the score while it plays, as on the NES, and the
+// score's note comes back when it's done.  Its timer runs in the esp_timer task, so sfx_lock
+// guards the channel and the state below.
+#define SFX_CHANNEL (MUSIC_MAX_CHANNELS - 1)
+
+static music_sfx_tick_t sfx_ticks[MUSIC_SFX_MAX_MS];
+static uint16_t sfx_count;
+static int64_t sfx_started_us;
+static bool sfx_active = false;
+static music_sfx_tick_t sfx_current;  // What the effect has put on the channel
+static uint32_t sfx_score_hz = 0;     // The score's note on the channel, 0 when it's silent
+static SemaphoreHandle_t sfx_lock = NULL;
+static esp_timer_handle_t sfx_timer = NULL;
+
 static inline void music_test_chords(void) {
     
     int total = sizeof(freqs) / sizeof(uint32_t);
@@ -279,6 +293,32 @@ static void music_analyze_score(const byte* score, uint32_t start_time, music_so
 }
 
 
+// A frequency of 0, or a duty of 0, silences the channel
+static void music_channel_write(byte chan, uint32_t freq, uint32_t duty) {
+    if (freq == 0)
+        duty = 0;
+    if (duty > 0)
+        ledc_set_freq(ledc_channel[chan].speed_mode, ledc_timer[chan].timer_num, freq);
+    ledc_set_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel, duty);
+    ledc_update_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel);
+}
+
+
+// The score's notes, which wait on the last channel while a sound effect has it
+static void music_channel_score(byte chan, uint32_t freq) {
+    if (chan != SFX_CHANNEL) {
+        music_channel_write(chan, freq, MUSIC_DUTY);
+        return;
+    }
+
+    xSemaphoreTake(sfx_lock, portMAX_DELAY);
+    sfx_score_hz = freq;
+    if (!sfx_active)
+        music_channel_write(chan, freq, MUSIC_DUTY);
+    xSemaphoreGive(sfx_lock);
+}
+
+
 static void music_playnote(byte chan, byte note) {
     uint32_t freq = freqs[note];
 
@@ -286,9 +326,7 @@ static void music_playnote(byte chan, byte note) {
         return;
 
     ESP_LOGD(TAG, "chan: %d\tnote: %s\tfreq: %d", chan, notes[note], freq);
-    ledc_set_freq(ledc_channel[chan].speed_mode, ledc_timer[chan].timer_num, freq);
-    ledc_set_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel, MUSIC_DUTY);
-    ledc_update_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel);
+    music_channel_score(chan, freq);
 }
 
 
@@ -297,8 +335,58 @@ static void music_stopnote(byte chan) {
         return;
 
     // ESP_LOGD(TAG, "chan: %d\tstop", chan);
-    ledc_set_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel, 0);
-    ledc_update_duty(ledc_channel[chan].speed_mode, ledc_channel[chan].channel);
+    music_channel_score(chan, 0);
+}
+
+
+// Called by sfx_timer every millisecond while an effect plays
+static void music_sfx_step(void* arg) {
+    xSemaphoreTake(sfx_lock, portMAX_DELAY);
+    if (sfx_active) {
+        // Timed against the start, so a late callback doesn't stretch the effect
+        int64_t ms = (esp_timer_get_time() - sfx_started_us) / 1000;
+        if (ms >= sfx_count) {
+            sfx_active = false;
+            esp_timer_stop(sfx_timer);
+            music_channel_write(SFX_CHANNEL, sfx_score_hz, MUSIC_DUTY);
+        }
+        else {
+            music_sfx_tick_t tick = sfx_ticks[ms];
+            if (tick.hz != sfx_current.hz || tick.duty != sfx_current.duty) {
+                music_channel_write(SFX_CHANNEL, tick.hz, tick.duty);
+                sfx_current = tick;
+            }
+        }
+    }
+    xSemaphoreGive(sfx_lock);
+}
+
+
+// Plays one pitch and pulse width per millisecond on the last channel, whether or not music is
+// playing, and replaces any effect already playing.  The ticks are copied.  The amplifier must be
+// unmuted.
+void music_sfx_play(const music_sfx_tick_t* ticks, uint16_t count) {
+    if (count > MUSIC_SFX_MAX_MS)
+        count = MUSIC_SFX_MAX_MS;
+    if (count == 0 || sfx_lock == NULL)
+        return;
+
+    xSemaphoreTake(sfx_lock, portMAX_DELAY);
+    memcpy(sfx_ticks, ticks, count * sizeof(music_sfx_tick_t));
+    sfx_count = count;
+    sfx_started_us = esp_timer_get_time();
+    sfx_current = ticks[0];
+    music_channel_write(SFX_CHANNEL, ticks[0].hz, ticks[0].duty);
+    if (!sfx_active) {
+        sfx_active = true;
+        esp_timer_start_periodic(sfx_timer, 1000);
+    }
+    xSemaphoreGive(sfx_lock);
+}
+
+
+bool music_sfx_playing(void) {
+    return sfx_active;
 }
 
 
@@ -441,10 +529,8 @@ void music_settempo(uint8_t new_tempo) {
 
 static void music_stopscore(void) {
     gpio_set_level(MUSIC_AMP_MUTE_GPIO, 0);
-    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
-        ledc_set_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel, 0);
-        ledc_update_duty(ledc_channel[i].speed_mode, ledc_channel[i].channel);
-    }
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++)
+        music_channel_score(i, 0);
     ext_led_off();
 
     ESP_LOGI(TAG, "done");
@@ -500,6 +586,13 @@ void music_init(void) {
     };
     ESP_ERROR_CHECK(esp_timer_create(&wait_timer_args, &wait_timer));
     wait_done = xSemaphoreCreateBinary();
+
+    const esp_timer_create_args_t sfx_timer_args = {
+        .callback = music_sfx_step,
+        .name = "music-sfx",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&sfx_timer_args, &sfx_timer));
+    sfx_lock = xSemaphoreCreateMutex();
 
     ledc_timer = calloc(sizeof(ledc_timer_config_t), MUSIC_MAX_CHANNELS);
 

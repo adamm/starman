@@ -23,7 +23,7 @@
 // A game of Tetris that plays itself, keeping time with the music's tempo, which rises as the game
 // goes on.  It plays loosely and makes mistakes, then struggles, until it tops out.  The game is
 // only stepped and drawn by the patterns task, through the patterns_tetris_*() patterns; the music
-// task only checks whether it has topped out.
+// task only checks whether it has topped out, and how far the curtain has come.
 
 enum tetris_board {
     TETRIS_CLASSIC,     // 10x12 in the body of the star, with a background around it; ~30 s
@@ -35,7 +35,9 @@ void tetris_update(float seconds, float now); // Seconds elapsed, and since the 
 bool tetris_on_board(uint8_t x, uint8_t y);  // Otherwise the background shows
 float tetris_level(uint8_t x, uint8_t y, float background); // Perceived brightness of an LED
 bool tetris_topped_out(void);               // The music should stop
+bool tetris_curtain_rising(void);           // The last piece has stopped flickering
 bool tetris_finished(void);                 // The curtain has covered the board
+void tetris_on_clear(void (*callback)(uint8_t lines)); // Called by the patterns task as rows blink
 float tetris_speed(float seconds);          // Tempo, as a multiple, this long into a game
 uint16_t tetris_lines(void);
 uint16_t tetris_pieces(void);

@@ -175,6 +175,7 @@ static int8_t first_block[SIZE];    // The highest block in each column
 static cell_t ghost[4];
 static bool has_ghost;
 static int8_t curtain_row;
+static void (*on_clear)(uint8_t lines);
 static float stuck;
 
 
@@ -652,6 +653,8 @@ static void lock(void) {
     else if (full > 0) {
         clearing = true;
         clearing_seconds = 0;
+        if (on_clear != NULL)
+            on_clear(full);
     }
     else if (!spawn()) {
         top_out();
@@ -881,6 +884,16 @@ bool tetris_topped_out(void) {
 
 bool tetris_finished(void) {
     return state == TOPPED;
+}
+
+
+bool tetris_curtain_rising(void) {
+    return state == TOPPED || (state == CURTAIN && ending > STUCK_SECONDS);
+}
+
+
+void tetris_on_clear(void (*callback)(uint8_t lines)) {
+    on_clear = callback;
 }
 
 

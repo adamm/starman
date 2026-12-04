@@ -25,6 +25,7 @@
 #include "config.h"
 #include "music.h"
 #include "random.h"
+#include "sfx.h"
 #include "sparkle.h"
 #include "tetris.h"
 #define INCLUDE_THEME_MUSIC_AND_PATTERNS
@@ -531,6 +532,7 @@ void game_tet_start(void) {
     music_settempo(100);
 
     // The song repeats until the game ends
+    tetris_on_clear(sfx_play_line_clear);
     level_stage->pattern();
     tet_started_us = esp_timer_get_time();
     tet_level_playing = true;
@@ -539,7 +541,13 @@ void game_tet_start(void) {
     tet_level_playing = false;
     music_settempo(100);
 
-    // Let the curtain rise over the board
+    // The music has stopped, which mutes the amplifier.  The stack crumbles as the curtain rises
+    // over the board, once the last piece has flickered.
+    for (uint8_t i = 0; i < 200 && !tetris_curtain_rising(); i++)
+        vTaskDelay(pdMS_TO_TICKS(10));
+    music_amp_unmute();
+    sfx_play_crumble();
+
     for (uint8_t i = 0; i < 60 && !tetris_finished(); i++)
         vTaskDelay(pdMS_TO_TICKS(50));
 
