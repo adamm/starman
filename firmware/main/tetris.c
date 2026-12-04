@@ -23,23 +23,23 @@
 #include "random.h"
 #include "tetris.h"
 
-// Everything is in display coordinates.  A cell is a place that can hold a block.  Above the
-// board is open sky: pieces pass through it, but one that comes to rest there tops out.  Anything
-// else is a wall.
+// Everything is in display coordinates.  A cell is a place that can hold a block: an LED, or one
+// of the eyes, whose blocks are there but unlit.  Everything else is a wall, except for a little
+// open sky just above the top point.  Pieces pass through the sky and come in through the point,
+// but one that comes to rest in the sky tops out, so the game ends when the point clogs.
 //
-// TETRIS_CLASSIC: a 10x12 board in the body of the star, from column 3 and row 1, including the
-// cells of its top rows that have no LED.  The sky is above it.
+// TETRIS_CLASSIC: the cells within a 10x12 board in the body of the star, from column 3 and row 1.
+// Its top rows narrow into the top point.  There's a background around it.
 //
-// TETRIS_STAR: the whole star.  The cells are the LEDs and the eyes, whose blocks are there but
-// unlit.  The only sky is just above the top point, so pieces come in through it, and the game
-// ends when it clogs.
+// TETRIS_STAR: every cell in the star.
 #define SIZE        16
 #define CLASSIC_LEFT    3
 #define CLASSIC_RIGHT   12
 #define CLASSIC_TOP     1
 #define CLASSIC_BOTTOM  12
-#define STAR_SKY_LEFT   5   // Columns of the sky above the top point
-#define STAR_SKY_RIGHT  10
+#define SKY_LEFT    5       // Columns of the sky above the top point
+#define SKY_RIGHT   10
+#define SKY_ROWS    1
 
 #define TYPES       7
 #define GIVE_UP     30.0f   // Seconds after the planned end to top out regardless
@@ -122,8 +122,8 @@ static const struct {
 static const int8_t kicks[] = { 0, -1, 1, -2, 2 };
 
 // The order the search tries moves in, which decides the path among equally good ones.  On the
-// classic board pieces turn and slide at the top, then drop; on the star they drop into the top
-// point first, so that they're seen.
+// classic board pieces turn and slide as soon as they can, then drop; on the star they drop as far
+// as they can first.
 static const uint8_t move_order[][4] = {
     [TETRIS_CLASSIC] = { MOVE_TURN, MOVE_LEFT, MOVE_RIGHT, MOVE_DOWN },
     [TETRIS_STAR] = { MOVE_DOWN, MOVE_LEFT, MOVE_RIGHT, MOVE_TURN },
@@ -135,7 +135,6 @@ static enum tetris_board kind;
 static bool cell[SIZE][SIZE];       // Can hold a block
 static bool counts[SIZE][SIZE];     // Must be filled to clear its row
 static uint8_t row_counts[SIZE];
-static int8_t sky_left, sky_right, sky_rows;
 static int8_t top_row, bottom_row;  // Of the board, for the curtain
 
 // Each cell is 0 when empty, or 1 + the type of the piece that filled it
@@ -207,34 +206,18 @@ static void board_init(enum tetris_board board_kind) {
     for (uint8_t y = 0; y < SIZE; y++) {
         row_counts[y] = 0;
         for (uint8_t x = 0; x < SIZE; x++) {
-            if (kind == TETRIS_CLASSIC) {
-                cell[y][x] = x >= CLASSIC_LEFT && x <= CLASSIC_RIGHT && y >= CLASSIC_TOP && y <= CLASSIC_BOTTOM;
-                counts[y][x] = cell[y][x];
-            }
-            else {
-                // The eyes are the gaps in the middle of rows 6 to 8
-                bool eye = y >= 6 && y <= 8 && x > 0 && x < SIZE - 1 && LED_LUT[y][x - 1] && LED_LUT[y][x + 1];
-                counts[y][x] = LED_LUT[y][x] > 0;
-                cell[y][x] = counts[y][x] || eye;
-            }
+            bool inside = kind == TETRIS_STAR
+                || (x >= CLASSIC_LEFT && x <= CLASSIC_RIGHT && y >= CLASSIC_TOP && y <= CLASSIC_BOTTOM);
+            // The eyes are the gaps in the middle of rows 6 to 8
+            bool eye = y >= 6 && y <= 8 && x > 0 && x < SIZE - 1 && LED_LUT[y][x - 1] && LED_LUT[y][x + 1];
+            counts[y][x] = inside && LED_LUT[y][x] > 0;
+            cell[y][x] = counts[y][x] || (inside && eye);
             row_counts[y] += counts[y][x];
         }
     }
 
-    if (kind == TETRIS_CLASSIC) {
-        sky_left = CLASSIC_LEFT;
-        sky_right = CLASSIC_RIGHT;
-        sky_rows = CLASSIC_TOP;
-        top_row = CLASSIC_TOP;
-        bottom_row = CLASSIC_BOTTOM;
-    }
-    else {
-        sky_left = STAR_SKY_LEFT;
-        sky_right = STAR_SKY_RIGHT;
-        sky_rows = 1;
-        top_row = 0;
-        bottom_row = SIZE - 1;
-    }
+    top_row = kind == TETRIS_CLASSIC ? CLASSIC_TOP : 0;
+    bottom_row = kind == TETRIS_CLASSIC ? CLASSIC_BOTTOM : SIZE - 1;
 }
 
 
@@ -244,7 +227,7 @@ static bool is_cell(int8_t x, int8_t y) {
 
 
 static bool is_sky(int8_t x, int8_t y) {
-    return x >= sky_left && x <= sky_right && y < sky_rows && !is_cell(x, y);
+    return x >= SKY_LEFT && x <= SKY_RIGHT && y < SKY_ROWS && !is_cell(x, y);
 }
 
 
@@ -531,8 +514,9 @@ static float evaluate(const place_t* place, float u) {
         // Struggling: get sloppier and stack upward, so that it tops out near end_at
         s = s * (1 - fminf(1, u) * 0.85f) - u * 30 * landing / SIZE + random_float() * 25 * u;
     }
+    // Only as a last resort, so the game ends when the stack has truly clogged the top point
     if (sky)
-        s += u >= 1 ? 50 : -1000;
+        s -= 1000;
     return s;
 }
 
@@ -601,13 +585,13 @@ static bool spawn(void) {
     piece.type = next_type();
     piece.rot = 0;
     piece.x = SIZE / 2 - (shapes[piece.type].size + 1) / 2;
-    // On the classic board it begins in the top row; on the star, just above the top point
+    // It begins in the sky, just above the top point
     int8_t top = SIZE;
     for (uint8_t i = 0; i < 4; i++) {
         if (shapes[piece.type].cells[i].y < top)
             top = shapes[piece.type].cells[i].y;
     }
-    piece.y = (kind == TETRIS_CLASSIC ? CLASSIC_TOP : -1) - top;
+    piece.y = -1 - top;
     piece.shown_x = piece.x;
     piece.shown_y = piece.y - 1;
     has_piece = true;
