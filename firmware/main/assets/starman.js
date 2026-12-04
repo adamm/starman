@@ -27,7 +27,6 @@ function get_status() {
         $("#level").html(status.level);
         $("#state").html(status.state);
         $("#brightness").val(status.brightness);
-        $("#volume").val(status.volume);
         $("#fw-version").html(status.fw_version);
         $("#fw-track").html(status.fw_track);
         if (status.state == "idle")
@@ -44,14 +43,6 @@ function set_brightness() {
     let value = $("#brightness").val();
     $.post("/brightness", value, () => {
         console.log("Setting brightness to:", value);
-    });
-}
-
-
-function set_volume() {
-    let value = $("#volume").val();
-    $.post("/volume", value, () => {
-        console.log("Setting volume to:", value);
     });
 }
 
