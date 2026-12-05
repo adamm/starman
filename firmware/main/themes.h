@@ -171,7 +171,7 @@ const theme_t theme_loz[] = {
     { STAGE_death,    loz_death,        patterns_drain },
     { STAGE_gameover, loz_gameover,     patterns_embers },
     { STAGE_fanfare,  loz_get_master_sword, patterns_sword },
-    { STAGE_ending,   loz_ending,       patterns_kaleidoscope },
+    { STAGE_ending,   loz_course_clear, patterns_kaleidoscope },
 };
 
 #else
