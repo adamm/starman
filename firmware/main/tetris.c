@@ -44,7 +44,7 @@
 #define TYPES       7
 #define GIVE_UP     30.0f   // Seconds after the planned end to top out regardless
 #define STEP_SECONDS 0.19f  // Between moves at first: a turn, a step sideways, or two rows down
-#define SPEEDUP     1.05f   // How much faster the music and gravity get every 10 seconds
+#define SPEEDUP     1.10f   // How much faster the music and gravity get every 10 seconds
 #define CLEAR_BLINK_SECONDS 0.10f // Full rows blink on and off for this long each, before they clear
 #define CLEAR_BLINKS   4
 #define STUCK_SECONDS  0.5f // The last piece flickers, then the curtain rises
