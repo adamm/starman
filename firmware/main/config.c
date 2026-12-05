@@ -45,14 +45,6 @@ void config_set_theme(uint8_t value) {
 }
 
 
-void config_save() {
-    storage_set_str(STORAGE_FIRMWARE_URL_KEY, config_firmware_service_url);
-    storage_set_str(STORAGE_FIRMWARE_TRACK_KEY, config_firmware_track);
-    storage_set_int8(STORAGE_BRIGHTNESS_KEY, config_brightness);
-    storage_set_int8(STORAGE_THEME_KEY, config_theme);
-}
-
-
 void config_init() {
     esp_err_t err;
     size_t len;
@@ -81,5 +73,19 @@ void config_init() {
     if (config_theme >= TOTAL_THEMES_AVAILABLE) {
         ESP_LOGW(TAG, "Theme %d doesn't exist; using the first theme instead", config_theme);
         config_theme = 0;
+    }
+
+    // Select a theme that's new since the last boot, such as after an OTA update. Themes are
+    // only appended, so the first new one is at the old count. Without a stored count (first
+    // boot, factory reset, or an update from firmware that didn't store it), just record it.
+    uint8_t theme_count = 0;
+    err = storage_get_uint8(STORAGE_THEME_COUNT_KEY, &theme_count);
+    ESP_LOGW(TAG, "%s: %d (%d err)", STORAGE_THEME_COUNT_KEY, theme_count, err);
+    if (err == ESP_OK && theme_count < TOTAL_THEMES_AVAILABLE) {
+        ESP_LOGW(TAG, "Theme %d is new; selecting it", theme_count);
+        config_set_theme(theme_count);
+    }
+    if (err != ESP_OK || theme_count != TOTAL_THEMES_AVAILABLE) {
+        storage_set_uint8(STORAGE_THEME_COUNT_KEY, TOTAL_THEMES_AVAILABLE);
     }
 }
