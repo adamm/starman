@@ -42,43 +42,74 @@ void text_scroll(display_t* display) {
 }
 
 
-void text_draw_char(display_t* display, uint16_t x, uint8_t y, char chr) {
-    // Draw the character into the display at (x,y)
-    const unsigned char* ptr = FONT.pixel_data;
-    uint8_t ord = (uint8_t) chr;
-    uint8_t row = 0, col = 0;
+// Width of a space, which has no lit columns to measure
+#define TEXT_SPACE_WIDTH 3
 
+
+static const unsigned char* text_glyph(char chr) {
     // The font only contains ASCII characters between 32..126
+    uint8_t ord = (uint8_t) chr;
     if (ord < 32 || ord > 126)
-        return;
+        return NULL;
     ord -= 32;
 
-    // ESP_LOGI(TAG, "Draw %c(%d) to (%d,%d)", chr, ord+32, x, y);
-    // ESP_LOGI(TAG, "font_data: %p", ptr);
+    uint8_t per_row = FONT.data_width / FONT.char_width;
+    return FONT.pixel_data
+        + (ord / per_row) * FONT.char_height * FONT.data_width
+        + (ord % per_row) * FONT.char_width;
+}
 
-    // Moves the pointer to the first row of the character
-    // ESP_LOGI(TAG, "ord = %d", ord);
-    uint16_t adj = (ord / (FONT.data_width / FONT.char_width)) * FONT.char_height * FONT.data_width;
-    // ESP_LOGI(TAG, "adj = %d", adj);
-    uint16_t off = (ord % (FONT.data_width / FONT.char_width)) * FONT.char_width;
-    // ESP_LOGI(TAG, "off = %d", off);
-    ptr += adj + off;
-    // ESP_LOGI(TAG, "char_data: %p", ptr);
 
-    // For each pixel row, add FONT.data_width
-    for (row = 0; row < FONT.char_height; row++) {
-        // Copy the FONT.char_width pixels to the display buffer
-        for (col = 0; col < FONT.char_width; col++) {
-            // ESP_LOGI(TAG, "(%d, %d) %p = %d", row, col+x, ptr + col, *(ptr + col));
-            display->text[row][col + x] = *(ptr + col);
+static void text_glyph_columns(const unsigned char* glyph, uint8_t* first, uint8_t* last) {
+    // Find the first and last columns with any lit pixel; first > last if there are none
+    *first = FONT.char_width;
+    *last = 0;
+    for (uint8_t row = 0; row < FONT.char_height; row++) {
+        for (uint8_t col = 0; col < FONT.char_width; col++) {
+            if (glyph[row * FONT.data_width + col]) {
+                if (col < *first) *first = col;
+                if (col > *last) *last = col;
+            }
         }
-        ptr += FONT.data_width;
+    }
+}
+
+
+static uint8_t text_char_advance(char chr) {
+    // Variable width: the glyph's lit columns plus a one-pixel gap, but no wider than the font's cell
+    const unsigned char* glyph = text_glyph(chr);
+    if (glyph == NULL)
+        return 0;
+
+    uint8_t first, last;
+    text_glyph_columns(glyph, &first, &last);
+    if (first > last)
+        return TEXT_SPACE_WIDTH;
+
+    uint8_t advance = last - first + 2;
+    return advance > FONT.char_width ? FONT.char_width : advance;
+}
+
+
+void text_draw_char(display_t* display, uint16_t x, uint8_t y, char chr) {
+    // Draw the character's lit columns into the display, starting at (x,y)
+    const unsigned char* glyph = text_glyph(chr);
+    if (glyph == NULL)
+        return;
+
+    uint8_t first, last;
+    text_glyph_columns(glyph, &first, &last);
+
+    for (uint8_t row = 0; row < FONT.char_height && y + row < display->text_height; row++) {
+        for (uint8_t col = first; col <= last && x + col - first < display->text_width; col++) {
+            display->text[y + row][x + col - first] = glyph[row * FONT.data_width + col];
+        }
     }
 }
 
 
 void text_write_string(display_t* display, char* string) {
-    uint16_t pos = 0;
+    size_t len = strlen(string);
     uint16_t x = 3;
 
     ESP_LOGI(TAG, "%s", string);
@@ -87,21 +118,18 @@ void text_write_string(display_t* display, char* string) {
 
     // Only one line of text is supported.
     display->text_height = FONT.char_height;
-    display->text_width = x + (strlen(string) * FONT.char_width);
+    display->text_width = x;
+    for (size_t pos = 0; pos < len; pos++) {
+        display->text_width += text_char_advance(string[pos]);
+    }
     display->text = calloc(display->text_height, sizeof(uint8_t*));
     for (uint8_t i = 0; i < display->text_height; i++) {
         display->text[i] = calloc(display->text_width, sizeof(uint8_t));
-        memset(display->text[i], 0, display->text_width);
     }
 
-    for (pos = 0; pos < strlen(string); pos++) {
+    for (size_t pos = 0; pos < len; pos++) {
         text_draw_char(display, x, 0, string[pos]);
-        // Although this is a mono-spaced font, identify the period as 2 pixels wide, not 4.
-        // This makes reading the IP address easier as it scrolls by.
-        if (string[pos] == '.')
-            x += 2;
-        else
-            x += FONT.char_width;
+        x += text_char_advance(string[pos]);
     }
 
 /*
