@@ -119,7 +119,7 @@ static void gpio_button_task() {
             // actually changing state.
             if (button_released && button_changed && !timer_overrides_button) {
                 if (theme_select_mode) {
-                    char theme_text[10] = {0};
+                    char theme_text[32] = {0};
 
                     ESP_LOGI(TAG, "Selecting next theme");
 
@@ -134,7 +134,7 @@ static void gpio_button_task() {
                         config_theme = 0;
                     config_set_theme(config_theme);
 
-                    sprintf(theme_text, " %s ", themes[config_theme].title);
+                    snprintf(theme_text, sizeof(theme_text), " %s ", themes[config_theme].title);
                     text_write_string(display, theme_text);
                     display_update_leds(display);
                     // Text will continue to scroll while waiting for the next button event
@@ -176,7 +176,7 @@ static void gpio_button_task() {
             // If entering theme-select mode, do two beeps: low-high notes
             // If leaving theme-select mode, do two beeps: high-low notes
             if (theme_select_mode) {
-                char theme_text[15] = {0};
+                char theme_text[32] = {0};
 
                 ESP_LOGI(TAG, "Entering theme-select mode");
                 music_amp_unmute();
@@ -188,7 +188,7 @@ static void gpio_button_task() {
                 display = calloc(1, sizeof(display_t));
                 memset(display, 0, sizeof(display_t));
 
-                sprintf(theme_text, " %s ", themes[config_theme].title);
+                snprintf(theme_text, sizeof(theme_text), " %s ", themes[config_theme].title);
                 text_write_string(display, theme_text);
                 display_update_leds(display);
 

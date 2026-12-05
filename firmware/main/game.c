@@ -342,19 +342,19 @@ void game_loz_start(void) {
     player_gets_ending = random_bool_under_percent(GAME_ENDING_PERCENT);
     player_dies = random_bool_under_percent(GAME_DIE_PERCENT);
 
-    const theme_t* level_stage = themes_load_stage("LOZ", STAGE_death);
+    const theme_t* level_stage = themes_load_stage("Zelda", STAGE_death);
 
     if (level == 1) {
-        level_stage = themes_load_stage("LOZ", STAGE_level_1);
+        level_stage = themes_load_stage("Zelda", STAGE_level_1);
     }
     else if (level == 2) {
-        level_stage = themes_load_stage("LOZ", STAGE_level_2);
+        level_stage = themes_load_stage("Zelda", STAGE_level_2);
     }
     else if (level == 3) {
-        level_stage = themes_load_stage("LOZ", STAGE_level_3);
+        level_stage = themes_load_stage("Zelda", STAGE_level_3);
     }
     else if (level == 4) {
-        level_stage = themes_load_stage("LOZ", STAGE_level_4);
+        level_stage = themes_load_stage("Zelda", STAGE_level_4);
     }
     else {
         // We shouldn't get here.  Reset!
@@ -409,12 +409,12 @@ void game_loz_start(void) {
             lives++;
             player_finds_secret = 0;
 
-            const theme_t* secret_stage = themes_load_stage("LOZ", STAGE_block);
+            const theme_t* secret_stage = themes_load_stage("Zelda", STAGE_block);
             secret_stage->pattern();
             music_playscore(secret_stage->score);
 
             // The "1up" stage actually stores the "secret" stage under LOZ theme
-            secret_stage = themes_load_stage("LOZ", STAGE_1up);
+            secret_stage = themes_load_stage("Zelda", STAGE_1up);
             secret_stage->pattern();
             music_playscore(secret_stage->score);
         }
@@ -431,7 +431,7 @@ void game_loz_start(void) {
     }
 
     if (player_dies) {
-        const theme_t* death = themes_load_stage("LOZ", STAGE_death);
+        const theme_t* death = themes_load_stage("Zelda", STAGE_death);
         lives--;
         player_dies = 0;
 
@@ -443,13 +443,13 @@ void game_loz_start(void) {
         player_finishes = 0;
         player_dies = 0;
 
-        const theme_t* fanfare = themes_load_stage("LOZ", STAGE_fanfare);
+        const theme_t* fanfare = themes_load_stage("Zelda", STAGE_fanfare);
 
         fanfare->pattern();
         music_playscore(fanfare->score);
 
         if (player_gets_ending) {
-            const theme_t* ending = themes_load_stage("LOZ", STAGE_ending);
+            const theme_t* ending = themes_load_stage("Zelda", STAGE_ending);
 
             player_gets_ending = 0;
             player_finishes = 0;
@@ -466,8 +466,8 @@ void game_loz_start(void) {
         player_finishes = 0;
         player_dies = 0;
 
-        const theme_t* success = themes_load_stage("LOZ", STAGE_success);
-        const theme_t* clear = themes_load_stage("LOZ", STAGE_clear);
+        const theme_t* success = themes_load_stage("Zelda", STAGE_success);
+        const theme_t* clear = themes_load_stage("Zelda", STAGE_clear);
 
         success->pattern();
         music_playscore(success->score);
@@ -479,7 +479,7 @@ void game_loz_start(void) {
     }
 
     if (lives == 0) {
-        const theme_t* gameover = themes_load_stage("LOZ", STAGE_gameover);
+        const theme_t* gameover = themes_load_stage("Zelda", STAGE_gameover);
 
         gameover->pattern();
         music_playscore(gameover->score);

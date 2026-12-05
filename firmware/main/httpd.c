@@ -179,8 +179,14 @@ esp_err_t httpd_get_handler(httpd_req_t *req) {
         xTaskCreate(reset_task, "reset", 2048, NULL, 5, &http_task);
     }
     else if (strcmp(req->uri, "/theme") == 0) {
-        char* json = calloc(200, sizeof(char));
-        char* themes_str = calloc(80, sizeof(char));
+        // Size the buffers from the titles: each is quoted and followed by a comma
+        size_t themes_len = 1;
+        for (uint8_t i = 0; i < TOTAL_THEMES_AVAILABLE; i++) {
+            themes_len += strlen(themes[i].title) + 3;
+        }
+        size_t json_len = themes_len + 64;
+        char* json = calloc(json_len, sizeof(char));
+        char* themes_str = calloc(themes_len, sizeof(char));
 
         for (uint8_t i = 0; i < TOTAL_THEMES_AVAILABLE; i++) {
             strcat(themes_str, "\"");
@@ -190,7 +196,7 @@ esp_err_t httpd_get_handler(httpd_req_t *req) {
         // Chop off the trailing comma
         themes_str[strlen(themes_str)-1] = 0;
 
-        sprintf(json, "{\"current\":%d,\"available\":[%s]}",
+        snprintf(json, json_len, "{\"current\":%d,\"available\":[%s]}",
             config_theme, themes_str);
 
         httpd_resp_set_status(req, "200 OK");

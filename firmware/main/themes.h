@@ -187,13 +187,13 @@ extern const theme_t theme_loz[];
 #endif
 
 static const themes_t themes[] = {
-    { "SMB",  theme_smb,  15, game_smb_start, game_smb_step_sequence },
-    { "SMB2", theme_smb2, 15, game_smb_start, game_smb_step_sequence },
-    { "SMB3", theme_smb3, 15, game_smb_start, game_smb_step_sequence },
-    { "SMW",  theme_smw,  15, game_smb_start, game_smb_step_sequence },
-    { "SM64", theme_sm64, 15, game_smb_start, game_smb_step_sequence },
-    { "SMBW", theme_smbw, 15, game_smb_start, game_smb_step_sequence },
-    { "LOZ",  theme_loz,  12, game_loz_start, game_loz_step_sequence },
+    { "Mario1",      theme_smb,  15, game_smb_start, game_smb_step_sequence },
+    { "Mario2",      theme_smb2, 15, game_smb_start, game_smb_step_sequence },
+    { "Mario3",      theme_smb3, 15, game_smb_start, game_smb_step_sequence },
+    { "MarioWorld",  theme_smw,  15, game_smb_start, game_smb_step_sequence },
+    { "Mario64",     theme_sm64, 15, game_smb_start, game_smb_step_sequence },
+    { "MarioWonder", theme_smbw, 15, game_smb_start, game_smb_step_sequence },
+    { "Zelda",       theme_loz,  12, game_loz_start, game_loz_step_sequence },
 };
 
 #define TOTAL_THEMES_AVAILABLE 7
