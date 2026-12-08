@@ -1,0 +1,6 @@
+CONFIG_IDF_TARGET="esp32s3"
+
+# Same flash layout as the game, so that settings in NVS survive
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions.csv"
