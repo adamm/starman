@@ -13,6 +13,8 @@
      11.  everything, rewritten continuously
      12.  one LED at a time
 
+   If MOSI, SCLK or LE is shorted, it says so over serial, releases the lines, and stops.
+
    Press Play to move to the next step and stay there.  Hold it for a second to
    resume cycling.
 */
@@ -24,6 +26,7 @@
 #include <string.h>
 
 #include <driver/gpio.h>
+#include <esp_err.h>
 #include <esp_rom_sys.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -142,28 +145,64 @@ static void shift_word(uint16_t data, int le_clocks)
 }
 
 
-static void check_pins(void)
+// Stop here for good if any of the control lines is shorted, as driving shorted lines
+// against each other strains the ESP's outputs.  Only one line is driven at a time,
+// while the others listen, so that looking for a short doesn't cause that either.
+static void stop_if_shorted(void)
 {
     const int pin[3] = {LIGHTS_MOSI_GPIO, LIGHTS_SCLK_GPIO, LIGHTS_LE_GPIO};
     const char *const name[3] = {"MOSI", "SCLK", "LE"};
+    const gpio_config_t released = {
+        .pin_bit_mask = (1ULL << LIGHTS_MOSI_GPIO) | (1ULL << LIGHTS_SCLK_GPIO) |
+                        (1ULL << LIGHTS_LE_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+    };
     bool ok = true;
 
+    ESP_ERROR_CHECK(gpio_config(&released));
+    esp_rom_delay_us(100);
     for (int i = 0; i < 3; i++) {
-        gpio_set_direction(pin[i], GPIO_MODE_INPUT_OUTPUT);
+        if (gpio_get_level(pin[i])) {
+            printf("  FAIL: %s is high with nothing driving it: shorted to power?\n", name[i]);
+            ok = false;
+        }
     }
-    for (int high = 0; high < 3; high++) {
-        for (int i = 0; i < 3; i++) gpio_set_level(pin[i], i == high);
+
+    // A line stuck high would make every other result misleading
+    const bool stuck = !ok;
+    for (int high = 0; !stuck && high < 3; high++) {
+        gpio_set_level(pin[high], 1);
+        gpio_set_direction(pin[high], GPIO_MODE_INPUT_OUTPUT);
         esp_rom_delay_us(20);
+        int level[3];
+        for (int i = 0; i < 3; i++) level[i] = gpio_get_level(pin[i]);
+        gpio_set_direction(pin[high], GPIO_MODE_INPUT);
+        gpio_set_level(pin[high], 0);
+        esp_rom_delay_us(100);
+
+        if (!level[high]) {
+            printf("  FAIL: %s stays low when driven high: shorted to ground?\n", name[high]);
+            ok = false;
+        }
         for (int i = 0; i < 3; i++) {
-            if (gpio_get_level(pin[i]) != (i == high)) {
-                printf("  FAIL: with only %s high, %s reads %s\n",
-                       name[high], name[i], i == high ? "low" : "high");
+            // The same short shows again when driving its other end
+            if (i > high && level[i]) {
+                printf("  FAIL: %s is shorted to %s\n", name[high], name[i]);
                 ok = false;
             }
         }
     }
-    for (int i = 0; i < 3; i++) gpio_set_level(pin[i], 0);
-    if (ok) printf("  ok: MOSI, SCLK and LE aren't shorted to ground or each other\n");
+
+    if (!ok) {
+        printf("Stopped, with the lines released.  Unplug, fix the short, and try again.\n");
+        for (;;) vTaskDelay(portMAX_DELAY);
+    }
+
+    for (int i = 0; i < 3; i++) {
+        gpio_set_pull_mode(pin[i], GPIO_FLOATING);
+        gpio_set_direction(pin[i], GPIO_MODE_OUTPUT);
+    }
 }
 
 
@@ -354,7 +393,8 @@ static void check_leds(void)
 static void report(void)
 {
     printf("\n===== Electrical checks =====\n");
-    check_pins();
+    stop_if_shorted();
+    printf("  ok: MOSI, SCLK and LE aren't shorted to ground or each other\n");
     if (check_miso()) {
         check_chain(0);
         check_chain(5);
@@ -410,6 +450,7 @@ void app_main(void)
     gpio_set_direction(PLAY_GAME_GPIO, GPIO_MODE_INPUT);
     gpio_set_pull_mode(PLAY_GAME_GPIO, GPIO_PULLUP_ONLY);
 
+    stop_if_shorted(); // Before the driver starts using the lines
     led1642gw_init();
 
     bool manual = false, was_pressed = false, long_done = false;
