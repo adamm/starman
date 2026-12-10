@@ -64,6 +64,14 @@ j10_notch_x = -j10_notch_w/2;
 j10_notch_y = -body_l/2 - 0.1;
 j10_notch_z = socket_left_z;
 
+u7_c26_notch_w = 14;
+u7_c26_notch_h = 33;
+u7_c26_notch_l = 3;
+u7_c26_notch_x = -u7_c26_notch_w/2;
+u7_c26_notch_y = -j10_notch_y - u7_c26_notch_l + 0.1;
+u7_c26_notch_z = j10_notch_z;
+
+
 $fn = 100;
 
 module mount_3d() {
@@ -91,6 +99,9 @@ module mount_3d() {
 
         translate([j10_notch_x, j10_notch_y, j10_notch_z])
             cube([j10_notch_w, j10_notch_l, j10_notch_h]);
+
+        translate([u7_c26_notch_x, u7_c26_notch_y, u7_c26_notch_z])
+            cube([u7_c26_notch_w, u7_c26_notch_l, u7_c26_notch_h]);
 
         translate([tree_cylinder_x, tree_cylinder_y, tree_cylinder_z-2])
             cylinder(r=tree_cylinder_r, h=tree_cylinder_h);
