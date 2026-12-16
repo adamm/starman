@@ -1543,7 +1543,8 @@ void patterns_tunnel(void) {
 }
 
 
-// WATER: Rippling light below a moving surface.  The melody releases bubbles, at their pitch.
+// WATER: Rippling light below a gently moving surface, low enough to feel underwater.  The top note of
+// each chord releases a bubble, at its pitch, which fades as it nears the surface and glints as it breaks.
 
 static float water_surface[DISPLAY_LIGHTS_WIDTH];
 static float water_column[DISPLAY_LIGHTS_WIDTH];
@@ -1553,7 +1554,7 @@ static void water_frame(void) {
     float time = state.drive;
 
     for (uint8_t x = 0; x < DISPLAY_LIGHTS_WIDTH; x++) {
-        water_surface[x] = 4.0f + 1.1f * sinf(x * 0.5f + time * 1.5f) + 0.7f * sinf(x * 0.9f - time * 1.1f);
+        water_surface[x] = 7.0f + 0.55f * sinf(x * 0.5f + time * 0.9f) + 0.35f * sinf(x * 0.9f - time * 0.66f);
         water_column[x] = 1.3f * sinf(x * 0.3f - time * 0.7f);
     }
     for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
@@ -1566,6 +1567,14 @@ static void water_frame(void) {
         note->a = !note->melody || note->age > 2.2f ? 0 : 1.0f - note->age / 2.4f; // Brightness
         note->b = 1.5f + note->pitch * 13.0f + 0.6f * sinf(note->age * 5.0f + note->id); // Position
         note->c = 14.5f - note->age * 6.2f;
+
+        // How far below the surface the bubble is; negative once it has broken through
+        int8_t column = (int8_t)(note->b + 0.5f);
+        if (column < 0)
+            column = 0;
+        if (column >= DISPLAY_LIGHTS_WIDTH)
+            column = DISPLAY_LIGHTS_WIDTH - 1;
+        note->d = note->c - water_surface[column];
     }
 }
 
@@ -1581,9 +1590,20 @@ static float water_level(const led_t* led) {
         const note_t* note = &state.notes[i];
         float dx = led->x - note->b;
         float dy = led->y - note->c;
-        if (note->a <= level || fabsf(dx) > 3.2f || fabsf(dy) > 3.2f)
+        if (note->a <= level || fabsf(dx) > 3.2f)
             continue;
-        level = fmaxf(level, note->a * anim_gauss(sqrtf(dx * dx + dy * dy) / 1.05f));
+
+        // The bubble, which fades out as it reaches the surface and never shows above the water
+        if (note->d > 0 && fabsf(dy) <= 3.2f) {
+            level = fmaxf(level, note->a * anim_smoothstep(anim_clamp(note->d / 1.2f))
+                * anim_fade(-0.6f, 0.4f, depth) * anim_gauss(sqrtf(dx * dx + dy * dy) / 1.05f));
+        }
+
+        // A short glint on the surface as it breaks through
+        float broken = anim_clamp(-note->d / 0.9f);
+        if (broken > 0 && broken < 1) {
+            level = fmaxf(level, 0.45f * note->a * sinf(PI * broken) * anim_gauss(dx / 1.1f) * anim_gauss(depth / 0.6f));
+        }
     }
     return level;
 }
