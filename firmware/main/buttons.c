@@ -20,6 +20,7 @@
 #include <driver/gpio.h>
 #include <driver/gptimer.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <string.h>
 
 #include "buttons.h"
@@ -37,10 +38,16 @@
 
 #define THEME_SCROLL_MS 100
 
+// A game doesn't start until it's clear that no more taps are coming, so this also delays it.
+#define TAP_WAIT_MS 300 // Longest time between taps
+#define TAP_MIN_MS  15  // Anything shorter is the button bouncing
+#define TAPS_FOR_EASTER_EGG 3
+
 static const char *TAG = "starman-buttons";
 
 static display_t* display = NULL;
 static void (*callback_func)(void) = NULL;
+static void (*triple_tap_callback_func)(void) = NULL;
 static QueueSetHandle_t evt_queue_set = NULL;
 static xQueueHandle gpio_evt_queue = NULL;
 static xQueueHandle timer_evt_queue = NULL;
@@ -67,6 +74,16 @@ static bool timer_alarm_callback(gptimer_handle_t timer, const gptimer_alarm_eve
 }
 
 
+// Ignore the button while the callback runs, such as for an entire level of the game
+static void run_callback(void (*callback)(void)) {
+    if (callback == NULL)
+        return;
+    buttons_stop();
+    callback();
+    buttons_start();
+}
+
+
 static void gpio_button_task() {
     QueueSetMemberHandle_t activated_evt_queue;
     uint32_t io_num;
@@ -74,16 +91,27 @@ static void gpio_button_task() {
     static bool prev_state = false;
     static bool theme_select_mode = false;
     static bool timer_overrides_button = false;
+    int64_t pressed_time = 0;
+    uint8_t taps = 0;
 
     for(;;) {
-        // While selecting a theme, regularly wake to scroll its name
-        activated_evt_queue = xQueueSelectFromSet(evt_queue_set,
-            theme_select_mode ? THEME_SCROLL_MS / portTICK_PERIOD_MS : portMAX_DELAY);
+        TickType_t wait = portMAX_DELAY;
+        if (theme_select_mode)
+            wait = pdMS_TO_TICKS(THEME_SCROLL_MS); // Regularly wake to scroll its name
+        else if (taps > 0 && !prev_state)
+            wait = pdMS_TO_TICKS(TAP_WAIT_MS); // See if there's another tap
+        activated_evt_queue = xQueueSelectFromSet(evt_queue_set, wait);
 
         if(activated_evt_queue == NULL) {
             if (theme_select_mode) {
                 text_scroll(display);
                 display_update_leds(display);
+            }
+            else if (taps > 0) {
+                // There were no more taps, so play the game!
+                ESP_LOGI(TAG, "Calling main program");
+                taps = 0;
+                run_callback(callback_func);
             }
         }
         else if(activated_evt_queue == gpio_evt_queue) {
@@ -97,6 +125,7 @@ static void gpio_button_task() {
             if (now_state != prev_state) {
                 if (now_state == 1) {
                     button_released = 0;
+                    pressed_time = esp_timer_get_time();
                     gptimer_start(gptimer);
                 }
                 else {
@@ -110,6 +139,7 @@ static void gpio_button_task() {
             printf("GPIO[%ld] intr, val: %d\n", io_num, now_state);
 
             // In normal mode, and user makes a short button press, play the game.
+            // In normal mode, and user makes three short button presses, play the easter egg.
             // In normal mode, and user makes a long button press, go into theme select mode.
             // In theme-select mode, and user makes a short button press, rotate through the theme options.
             // In theme-select mode, and user makes a long button press, save the theme setting and return to normal mode.
@@ -139,14 +169,12 @@ static void gpio_button_task() {
                     display_update_leds(display);
                     // Text will continue to scroll while waiting for the next button event
                 }
-                else {
-                    // Execute normal button press functionality.
-                    // ie, play the game!
-                    ESP_LOGI(TAG, "Calling main program");
-                    if (callback_func != NULL) {
-                        buttons_stop();
-                        callback_func();
-                        buttons_start();
+                else if (esp_timer_get_time() - pressed_time >= TAP_MIN_MS * 1000) {
+                    // The game starts after a moment without another tap; see above.
+                    if (++taps == TAPS_FOR_EASTER_EGG) {
+                        ESP_LOGI(TAG, "Triple tap");
+                        taps = 0;
+                        run_callback(triple_tap_callback_func);
                     }
                 }
             }
@@ -163,6 +191,7 @@ static void gpio_button_task() {
             // Ignore next button press.  This ensures that when the button is
             // released after timer fires, a short-press isn't also recorded.
             timer_overrides_button = true;
+            taps = 0;
             // Also stop the timer to ensure continuing to hold down the button
             // past the alert doesn't cycle theme-select mode in and out
             gptimer_stop(gptimer);
@@ -214,6 +243,11 @@ static void gpio_button_task() {
 
 void buttons_play_callback(void (*callback)(void)) {
     callback_func = callback;
+}
+
+
+void buttons_triple_tap_callback(void (*callback)(void)) {
+    triple_tap_callback_func = callback;
 }
 
 

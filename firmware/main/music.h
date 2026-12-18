@@ -102,6 +102,7 @@ void music_settempo(uint8_t);
 void music_amp_unmute(void);
 void music_amp_mute(void);
 void music_play_note(music_notes_t note, float time);
+void music_attach_pins(void);
 void music_init(void);
 void music_stop(void);
 

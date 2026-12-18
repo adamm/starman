@@ -476,6 +476,14 @@ void music_play_note(music_notes_t note, float time) {
 }
 
 
+// Take back the music pins after something else has used them
+void music_attach_pins(void) {
+    for (int i = 0; i < MUSIC_MAX_CHANNELS; i++) {
+        ledc_set_pin(ledc_channel[i].gpio_num, ledc_channel[i].speed_mode, ledc_channel[i].channel);
+    }
+}
+
+
 void music_init(void) {
     gpio_config_t io_conf = {};
 

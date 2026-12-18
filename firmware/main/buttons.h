@@ -18,6 +18,7 @@
 #define BUTTONS_H
 
 void buttons_play_callback(void (*callback)(void));
+void buttons_triple_tap_callback(void (*callback)(void));
 void buttons_init(void);
 void buttons_start();
 void buttons_stop();

@@ -28,6 +28,7 @@
 #include "ext.h"
 #include "game.h"
 #include "httpd.h"
+#include "modem.h"
 #include "music.h"
 #include "ota.h"
 #include "patterns.h"
@@ -56,6 +57,8 @@ static TaskHandle_t connected_task = NULL;
   - If you make it to level 4 (castle) and complete it, there is a 25% chance the princess will be there and the game is over.
 
   Game logic implemented in game.c.
+
+  Psst: tap the button three times, quickly.
 */
 
 
@@ -120,6 +123,7 @@ void app_main(void) {
 
     // Execute the start game function when the play button is pressed or /play is accessed
     buttons_play_callback(game_start);
+    buttons_triple_tap_callback(modem_start);
     buttons_start();
     httpd_play_callback(game_start);
 
