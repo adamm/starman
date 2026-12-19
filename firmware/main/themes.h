@@ -48,6 +48,7 @@ typedef struct themes {
 #include "music/sm64.h"
 #include "music/smbw.h"
 #include "music/loz.h"
+#include "music/tet.h"
 #include "patterns.h"
 
 const theme_t theme_smb[] = {
@@ -174,6 +175,13 @@ const theme_t theme_loz[] = {
     { STAGE_ending,   loz_course_clear, patterns_kaleidoscope },
 };
 
+const theme_t theme_tet[] = {
+    { STAGE_level_1,  tet_theme_a,      patterns_tetris_gradient },
+    { STAGE_level_2,  tet_theme_b,      patterns_tetris_fire },
+    { STAGE_level_3,  tet_sugar_plum,   patterns_tetris_star },
+    { STAGE_gameover, tet_game_over,    patterns_falling_stars },
+};
+
 #else
 
 extern const theme_t theme_smb[];
@@ -183,6 +191,7 @@ extern const theme_t theme_smw[];
 extern const theme_t theme_sm64[];
 extern const theme_t theme_smbw[];
 extern const theme_t theme_loz[];
+extern const theme_t theme_tet[];
 
 #endif
 
@@ -194,9 +203,10 @@ static const themes_t themes[] = {
     { "Mario64",     theme_sm64, 15, game_smb_start, game_smb_step_sequence },
     { "MarioWonder", theme_smbw, 15, game_smb_start, game_smb_step_sequence },
     { "Zelda",       theme_loz,  12, game_loz_start, game_loz_step_sequence },
+    { "Tetris",      theme_tet,   4, game_tet_start, game_tet_step_sequence },
 };
 
-#define TOTAL_THEMES_AVAILABLE 7
+#define TOTAL_THEMES_AVAILABLE 8
 
 const theme_t* themes_load_stage(const char* title, enum STAGE stage);
 

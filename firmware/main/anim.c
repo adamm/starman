@@ -19,6 +19,13 @@
 // Number of noise grid points in each direction before the noise repeats (power of two)
 #define NOISE_PERIOD 256
 
+// The points and inner corners of the star, clockwise from the top
+#define STAR_CORNERS 10
+static const float star_corners[STAR_CORNERS][2] = {
+    { 7.5f, 0.6f },   { 10.1f, 5.0f },  { 15.4f, 5.2f }, { 12.2f, 9.0f }, { 15.2f, 15.4f },
+    { 7.5f, 12.3f },  { -0.2f, 15.4f }, { 2.8f, 9.0f },  { -0.4f, 5.2f }, { 4.9f, 5.0f },
+};
+
 // exp() and pow() are too slow to call many times for each LED, so look up the results.
 #define GAUSS_RANGE 3.0f
 #define GAUSS_STEPS 384
@@ -88,4 +95,24 @@ float anim_gauss(float distance) {
 // Convert a perceived level to what the LED drivers need for it to look that bright
 uint16_t anim_gamma(float level) {
     return gamma_table[(uint16_t)(anim_clamp(level) * GAMMA_STEPS + 0.5f)];
+}
+
+
+// How far out a position is from the centre of the star: 0 at the centre and 1 along its outline, so
+// lines of equal value are star-shaped
+float anim_star_outline(float dx, float dy) {
+    // Find which wedge of the star that the LED is in, and how far out it is from the centre.
+    for (uint8_t i = 0; i < STAR_CORNERS; i++) {
+        const float* a = star_corners[i];
+        const float* b = star_corners[(i + 1) % STAR_CORNERS];
+        float ax = a[0] - ANIM_STAR_CENTRE_X, ay = a[1] - ANIM_STAR_CENTRE_Y;
+        float bx = b[0] - ANIM_STAR_CENTRE_X, by = b[1] - ANIM_STAR_CENTRE_Y;
+        float area = ax * by - ay * bx;
+        float u = (dx * by - dy * bx) / area;
+        float v = (ax * dy - ay * dx) / area;
+
+        if (u >= -0.00001f && v >= -0.00001f)
+            return u + v;
+    }
+    return 0;
 }

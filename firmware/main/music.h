@@ -92,6 +92,15 @@ typedef struct {
     };
 } music_event_t;
 
+// One millisecond of a sound effect.  A duty of 0, or a frequency of 0, is silent.
+typedef struct {
+    uint16_t hz;
+    uint16_t duty;  // Pulse width, out of MUSIC_SFX_DUTY_FULL; half of it is a square wave
+} music_sfx_tick_t;
+
+#define MUSIC_SFX_DUTY_FULL 8192
+#define MUSIC_SFX_MAX_MS    1024
+
 void music_callback(bool (*callback)(uint32_t));
 void music_event_callback(void (*callback)(const music_event_t*));
 size_t music_get_score_length(const byte* score);
@@ -103,8 +112,11 @@ void music_settempo(uint8_t);
 void music_amp_unmute(void);
 void music_amp_mute(void);
 void music_play_note(music_notes_t note, float time);
+void music_attach_pins(void);
 void music_init(void);
 void music_stop(void);
+void music_sfx_play(const music_sfx_tick_t* ticks, uint16_t count);
+bool music_sfx_playing(void);
 
 
 #endif

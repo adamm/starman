@@ -32,6 +32,7 @@
 #include "music.h"
 #include "patterns_gol.h"
 #include "random.h"
+#include "tetris.h"
 #include "text.h"
 
 #include "patterns.h"
@@ -116,15 +117,6 @@ static const uint8_t star_border[][2] = {
     { 3, 6 }, { 2, 6 },
 };
 
-// The points and inner corners of the star, clockwise from the top
-#define STAR_CENTRE_X 7.5f
-#define STAR_CENTRE_Y 8.0f
-#define STAR_CORNERS 10
-static const float star_corners[STAR_CORNERS][2] = {
-    { 7.5f, 0.6f },   { 10.1f, 5.0f },  { 15.4f, 5.2f }, { 12.2f, 9.0f }, { 15.2f, 15.4f },
-    { 7.5f, 12.3f },  { -0.2f, 15.4f }, { 2.8f, 9.0f },  { -0.4f, 5.2f }, { 4.9f, 5.0f },
-};
-
 static const uint8_t question[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH] = {
     { 0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0 },
     { 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,   0 },
@@ -156,24 +148,6 @@ static QueueHandle_t event_queue = NULL;
 static TaskHandle_t patterns_task = NULL;
 
 
-static float star_outline(float dx, float dy) {
-    // Find which wedge of the star that the LED is in, and how far out it is from the centre.
-    for (uint8_t i = 0; i < STAR_CORNERS; i++) {
-        const float* a = star_corners[i];
-        const float* b = star_corners[(i + 1) % STAR_CORNERS];
-        float ax = a[0] - STAR_CENTRE_X, ay = a[1] - STAR_CENTRE_Y;
-        float bx = b[0] - STAR_CENTRE_X, by = b[1] - STAR_CENTRE_Y;
-        float area = ax * by - ay * bx;
-        float u = (dx * by - dy * bx) / area;
-        float v = (ax * dy - ay * dx) / area;
-
-        if (u >= -0.00001f && v >= -0.00001f)
-            return u + v;
-    }
-    return 0;
-}
-
-
 static void leds_init(void) {
     uint8_t total = 0;
 
@@ -185,11 +159,11 @@ static void leds_init(void) {
             led_t* led = &leds[total++];
             led->x = x;
             led->y = y;
-            led->dx = x - STAR_CENTRE_X;
-            led->dy = y - STAR_CENTRE_Y;
+            led->dx = x - ANIM_STAR_CENTRE_X;
+            led->dy = y - ANIM_STAR_CENTRE_Y;
             led->radius = hypotf(led->dx, led->dy);
             led->angle = atan2f(led->dy, led->dx);
-            led->outline = star_outline(led->dx, led->dy);
+            led->outline = anim_star_outline(led->dx, led->dy);
             led->unit_x = led->dx / (led->radius + 0.01f);
             led->unit_y = led->dy / (led->radius + 0.01f);
             led->cos5 = cosf(5.0f * (led->angle + PI / 2.0f));
@@ -916,6 +890,25 @@ void patterns_embers(void) {
 }
 
 
+// FALLING STARS: Only the shooting stars from COMETS, without the ground, behind the game over text.
+
+static void falling_stars_begin(void) {
+    comets_begin();
+    embers_begin();
+}
+
+static void falling_stars_frame(void) {
+    comets_frame();
+    embers_frame();
+}
+
+static const pattern_t falling_stars = { "FALLING STARS", falling_stars_begin, falling_stars_frame, comets_sky };
+
+void patterns_falling_stars(void) {
+    patterns_begin(&falling_stars);
+}
+
+
 // FIRE: Flames that leap with each note.
 
 static float fire_time, fire_heat;
@@ -1506,6 +1499,56 @@ static const pattern_t sword = { "SWORD", sword_begin, sword_frame, sword_level 
 
 void patterns_sword(void) {
     patterns_begin(&sword);
+}
+
+
+// TETRIS: The star plays Tetris by itself, in time with the tempo, until it tops out.  The game
+// itself is in tetris.c.  The first two games are on a classic board in the body of the star, with
+// a still gradient around it, then fire; the third is on the whole star.
+
+enum tetris_background { TETRIS_GRADIENT, TETRIS_FIRE, TETRIS_NONE };
+
+static enum tetris_background tetris_pattern_background;
+static float tetris_pattern_seconds;
+
+static void tetris_pattern_begin(void) {
+    tetris_reset(tetris_pattern_background == TETRIS_NONE ? TETRIS_STAR : TETRIS_CLASSIC);
+    tetris_pattern_seconds = 0;
+}
+
+static void tetris_pattern_frame(void) {
+    tetris_update(state.seconds - tetris_pattern_seconds, state.seconds);
+    tetris_pattern_seconds = state.seconds;
+    if (tetris_pattern_background == TETRIS_FIRE)
+        fire_frame();
+}
+
+static float tetris_pattern_level(const led_t* led) {
+    float background = 0;
+    if (!tetris_on_board(led->x, led->y)) {
+        if (tetris_pattern_background == TETRIS_FIRE)
+            background = fire_level(led);
+        else if (tetris_pattern_background == TETRIS_GRADIENT)
+            background = 0.7f * (1.0f - 0.75f * anim_clamp((led->y - 5) / 10.0f));
+    }
+    return tetris_level(led->x, led->y, background);
+}
+
+static const pattern_t tetris = { "TETRIS", tetris_pattern_begin, tetris_pattern_frame, tetris_pattern_level };
+
+void patterns_tetris_gradient(void) {
+    tetris_pattern_background = TETRIS_GRADIENT;
+    patterns_begin(&tetris);
+}
+
+void patterns_tetris_fire(void) {
+    tetris_pattern_background = TETRIS_FIRE;
+    patterns_begin(&tetris);
+}
+
+void patterns_tetris_star(void) {
+    tetris_pattern_background = TETRIS_NONE;
+    patterns_begin(&tetris);
 }
 
 

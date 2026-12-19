@@ -25,6 +25,10 @@
 // LED brightness is linear, but our eyes are not.
 #define ANIM_GAMMA 2.2f
 
+// In LEDs
+#define ANIM_STAR_CENTRE_X 7.5f
+#define ANIM_STAR_CENTRE_Y 8.0f
+
 
 static inline float anim_clamp(float value) {
     return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
@@ -52,5 +56,6 @@ uint32_t anim_hash(int32_t x, int32_t y, int32_t z);
 float anim_noise(float x, float y, float z);
 float anim_gauss(float distance);
 uint16_t anim_gamma(float level);
+float anim_star_outline(float dx, float dy);
 
 #endif

@@ -22,6 +22,6 @@
 void sparkle_init(void);
 void sparkle_start(void);
 bool sparkle_stop(void);
-void sparkle_scroll_string(const char* string);
+void sparkle_scroll_string(const char* string, bool repeat);
 
 #endif

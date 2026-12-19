@@ -15,13 +15,19 @@
 */
 
 #include <esp_log.h>
+#include <esp_timer.h>
+#include <math.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #define INCLUDE_GAME_SETTINGS
 
 #include "config.h"
 #include "music.h"
 #include "random.h"
+#include "sfx.h"
 #include "sparkle.h"
+#include "tetris.h"
 #define INCLUDE_THEME_MUSIC_AND_PATTERNS
 #include "themes.h"
 
@@ -94,7 +100,6 @@ bool game_smb_step_sequence(uint32_t time) {
     // Allow the music to continue
     return false;
 }
-
 
 
 void game_smb_start(void) {
@@ -339,7 +344,6 @@ bool game_loz_step_sequence(uint32_t time) {
 }
 
 
-
 void game_loz_start(void) {
     ESP_LOGI(TAG, "game_loz_start() started");
 
@@ -502,6 +506,83 @@ void game_loz_start(void) {
 
         level = 1;
         lives = GAME_START_LIVES;
+    }
+
+    music_amp_mute();
+    patterns_stop();
+
+    ESP_LOGI(TAG, "Done!");
+}
+
+
+// Whether a game's music is playing, so that the game over music isn't stopped too
+static bool tet_level_playing = false;
+static int64_t tet_started_us;
+
+bool game_tet_step_sequence(uint32_t time) {
+    if (!tet_level_playing)
+        return false;
+
+    // The music speeds up as the game goes on, as the pieces do
+    float seconds = (esp_timer_get_time() - tet_started_us) / 1000000.0f;
+    music_settempo((uint8_t)fminf(255.0f, 100.0f * tetris_speed(seconds)));
+
+    // The level music stops once the stack tops out
+    return tetris_topped_out();
+}
+
+
+// Each press plays one game, which ends when the star tops out.  The third is followed by game
+// over.  There's no winning at Tetris.
+void game_tet_start(void) {
+    static const enum STAGE levels[] = { STAGE_level_1, STAGE_level_2, STAGE_level_3 };
+
+    if (level < 1 || level > sizeof(levels) / sizeof(levels[0]))
+        level = 1;
+
+    ESP_LOGI(TAG, "game_tet_start() started, game %d", level);
+
+    const theme_t* level_stage = themes_load_stage("Tetris", levels[level - 1]);
+
+    music_amp_unmute();
+    music_settempo(100);
+
+    // The song repeats until the game ends
+    tetris_on_land(sfx_play_land);
+    level_stage->pattern();
+    tet_started_us = esp_timer_get_time();
+    tet_level_playing = true;
+    while (!tetris_topped_out())
+        music_playscore(level_stage->score);
+    tet_level_playing = false;
+    music_settempo(100);
+
+    // The music has stopped, which mutes the amplifier.  The stack crumbles as the curtain rises
+    // over the board, once the last piece has flickered.
+    for (uint8_t i = 0; i < 200 && !tetris_curtain_rising(); i++)
+        vTaskDelay(pdMS_TO_TICKS(10));
+    music_amp_unmute();
+    sfx_play_crumble();
+
+    for (uint8_t i = 0; i < 60 && !tetris_finished(); i++)
+        vTaskDelay(pdMS_TO_TICKS(50));
+
+    // Hold the covered board for a moment before game over or sparkling
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    ESP_LOGI(TAG, "Topped out after %d pieces and %d lines", tetris_pieces(), tetris_lines());
+
+    if (level >= sizeof(levels) / sizeof(levels[0])) {
+        const theme_t* gameover = themes_load_stage("Tetris", STAGE_gameover);
+
+        gameover->pattern();
+        music_playscore(gameover->score);
+
+        level = 1;
+        lives = GAME_START_LIVES;
+    }
+    else {
+        level++;
     }
 
     music_amp_mute();
