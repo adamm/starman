@@ -265,11 +265,13 @@ void game_smb_start(void) {
         ESP_LOGI(TAG, "Playing STAGE_death");
         active_theme[STAGE_death].pattern();
         music_playscore(active_theme[STAGE_death].score);
+        music_rest(GAME_QUIET_MS);
     }
     else if (level == 4) {
         ESP_LOGI(TAG, "Playing STAGE_fanfare");
         active_theme[STAGE_fanfare].pattern();
         music_playscore(active_theme[STAGE_fanfare].score);
+        music_rest(GAME_QUIET_MS);
 
         if (player_gets_ending) {
             reset_player_fate();
@@ -277,6 +279,7 @@ void game_smb_start(void) {
             ESP_LOGI(TAG, "Playing STAGE_ending");
             active_theme[STAGE_ending].pattern();
             music_playscore(active_theme[STAGE_ending].score);
+            music_rest(GAME_QUIET_MS);
         }
         level = 1;
         lives = GAME_START_LIVES;
@@ -290,6 +293,7 @@ void game_smb_start(void) {
         ESP_LOGI(TAG, "Playing STAGE_clear");
         active_theme[STAGE_clear].pattern();
         music_playscore(active_theme[STAGE_clear].score);
+        music_rest(GAME_QUIET_MS);
 
         level++;
     }
@@ -299,6 +303,7 @@ void game_smb_start(void) {
         ESP_LOGI(TAG, "Playing STAGE_gameover");
         active_theme[STAGE_gameover].pattern();
         music_playscore(active_theme[STAGE_gameover].score);
+        music_rest(GAME_QUIET_MS);
 
         level = 1;
         lives = GAME_START_LIVES;
@@ -437,6 +442,7 @@ void game_loz_start(void) {
 
         death->pattern();
         music_playscore(death->score);
+        music_rest(GAME_QUIET_MS);
     }
     else if (level == 4) {
         player_finds_secret = 0;
@@ -447,6 +453,7 @@ void game_loz_start(void) {
 
         fanfare->pattern();
         music_playscore(fanfare->score);
+        music_rest(GAME_QUIET_MS);
 
         if (player_gets_ending) {
             const theme_t* ending = themes_load_stage("Zelda", STAGE_ending);
@@ -457,6 +464,7 @@ void game_loz_start(void) {
 
             ending->pattern();
             music_playscore(ending->score);
+            music_rest(GAME_QUIET_MS);
         }
         level = 1;
         lives = GAME_START_LIVES;
@@ -474,6 +482,7 @@ void game_loz_start(void) {
 
         clear->pattern();
         music_playscore(clear->score);
+        music_rest(GAME_QUIET_MS);
 
         level++;
     }
@@ -483,6 +492,7 @@ void game_loz_start(void) {
 
         gameover->pattern();
         music_playscore(gameover->score);
+        music_rest(GAME_QUIET_MS);
 
         level = 1;
         lives = GAME_START_LIVES;

@@ -97,6 +97,7 @@ void music_event_callback(void (*callback)(const music_event_t*));
 size_t music_get_score_length(const byte* score);
 uint32_t music_playscore(const byte* score);
 uint32_t music_playscore_at_time(const byte*, uint32_t);
+void music_rest(uint32_t ms);
 uint8_t music_gettempo(void);
 void music_settempo(uint8_t);
 void music_amp_unmute(void);

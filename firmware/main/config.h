@@ -55,6 +55,7 @@
 #define GAME_WARNING_PERCENT 25
 #define GAME_DIE_PERCENT     35
 #define GAME_ENDING_PERCENT  25
+#define GAME_QUIET_MS        500 // After the music that ends a game; the animation continues
 
 #if (CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3)
 

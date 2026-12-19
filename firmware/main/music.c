@@ -339,6 +339,12 @@ uint32_t music_playscore_at_time(const byte* score, uint32_t start_time) {
 }
 
 
+// Stay quiet for a while after a score has ended.  The current pattern continues to be drawn.
+void music_rest(uint32_t ms) {
+    music_wait(ms);
+}
+
+
 static void music_stepscore(void) {
     byte cmd, opcode, chan, note;
     uint32_t pos = (uint32_t)(score_cursor - score_start);
