@@ -56,9 +56,9 @@
 #define PROBE_HZ     150   // Space between its tones
 
 // Loudness of each sound, where 1 is as loud as possible.  The other end sounds further away.
-#define LEVEL_DIAL_TONE 0.30f // Each of two tones, as with the next two
-#define LEVEL_DTMF      0.42f
-#define LEVEL_RING      0.27f
+#define LEVEL_DIAL_TONE 0.80f // Of their harmonics
+#define LEVEL_RING      0.80f
+#define LEVEL_DTMF      0.42f // Each of two tones
 #define LEVEL_ANSWER    0.50f
 #define LEVEL_NEAR      0.42f
 #define LEVEL_FAR       0.27f
@@ -101,7 +101,7 @@ typedef struct {
     uint8_t far;
     uint16_t ms;
     char digit;
-    bool click; // Begin with a click, from a relay or the phone network
+    bool click; // Begin with a click, as the other modem answers
 } step_t;
 
 // Most steps have neither a digit nor a click.
@@ -113,12 +113,11 @@ typedef struct {
 
 // Until the other modem answers, every call is the same.  782-7626 spells STARMAN.
 #define PLACE_CALL \
-    { MODEM_OFF_HOOK,    QUIET,   QUIET,      250, .click = true }, \
+    { MODEM_OFF_HOOK,    QUIET,   QUIET,      250 }, \
     { MODEM_DIAL_TONE,   QUIET,   DIAL_TONE, 1500 }, \
     { MODEM_DIALING,     QUIET,   QUIET,       60 }, \
     DIAL('7'), DIAL('8'), DIAL('2'), DIAL('7'), DIAL('6'), DIAL('2'), DIAL('6'), \
-    { MODEM_WAITING,     QUIET,   QUIET,      600 }, \
-    { MODEM_WAITING,     QUIET,   QUIET,      350, .click = true }, \
+    { MODEM_WAITING,     QUIET,   QUIET,      950 }, \
     { MODEM_RINGING,     QUIET,   RING,      2000 }, \
     { MODEM_WAITING,     QUIET,   QUIET,      700 }, \
     { MODEM_WAITING,     QUIET,   QUIET,      600, .click = true }
@@ -381,12 +380,23 @@ static float modem_sample(modem_t* modem, uint8_t sound, bool new_symbol) {
 
 
 // Fade the ends of a tone so that it doesn't click
-static float envelope(void) {
-    const float fade = samples_from_ms(4);
+static float envelope(uint32_t ms) {
+    const float fade = samples_from_ms(ms);
     float from_start = (call->sample - call->step_start) / fade;
     float from_end = (call->step_end - call->sample) / fade;
     float level = fminf(from_start, from_end);
     return level < 1.0f ? level : 1.0f;
+}
+
+
+// Replace a pair of tones, which are too low for the speaker, with their harmonics.  It fades quickly
+// below its resonance at 800 Hz, so it can barely play the dial tone.  The harmonics beat together
+// like the original tones do, so we still hear the low pitch even though it's missing.  The input
+// and output are between -1 and 1.
+static float harmonics(float value) {
+    float second = 2.0f * value * value - 0.5f;
+    float third = value * (4.0f * value * value - 3.0f);
+    return tanhf(second + third); // Overdriven, to be about as loud as dialing
 }
 
 
@@ -410,7 +420,11 @@ static float network_sample(uint8_t sound, char digit) {
         default:
             return 0;
     }
-    return (tone(&call->tones[0], low) + tone(&call->tones[1], high)) * level * envelope();
+
+    float value = tone(&call->tones[0], low) + tone(&call->tones[1], high);
+    if (sound == DIGIT)
+        return value * level * envelope(4);
+    return harmonics(value / 2.0f) * level * envelope(20);
 }
 
 
