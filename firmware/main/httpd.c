@@ -281,7 +281,7 @@ esp_err_t httpd_post_handler(httpd_req_t *req) {
         err = post_handler(req, text_str, text_maxlen);
         ESP_LOGI(TAG, "Got value for /text: %s", text_str);
         if (err == ESP_OK) {
-            sparkle_scroll_string(text_str);
+            sparkle_scroll_string(text_str, true);
             httpd_resp_set_status(req, "200 OK");
             httpd_resp_send(req, NULL, 0);
         }

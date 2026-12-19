@@ -167,6 +167,6 @@ void modem_start(void) {
     modem_audio_end();
 
     if (connected)
-        sparkle_scroll_string(MODEM_MESSAGE);
+        sparkle_scroll_string(MODEM_MESSAGE, false);
     sparkle_start();
 }

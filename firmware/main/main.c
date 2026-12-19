@@ -96,7 +96,7 @@ static void connected_task_run(void *pvParameter)
         // Otherwise, it will scroll the current IP, and begin the normal game process.
 
         // Leaving a little space infront of the IP address makes it easier to read when scrolling.
-        sparkle_scroll_string(ip_str);
+        sparkle_scroll_string(ip_str, true);
     }
 }
 

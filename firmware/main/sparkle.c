@@ -56,6 +56,7 @@ static shimmer_t shimmer;
 static uint16_t frame[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
 static display_t display;
 static char* pending_text = NULL; // Waiting to be scrolled
+static bool pending_repeat;       // Whether to scroll it more than once
 static uint32_t text_steps;       // Remaining until the text has gone past
 static float text_delay_ms;       // Time until the next step
 static bool running = false;
@@ -227,7 +228,8 @@ static void text_advance(float ms) {
         free(pending_text);
         pending_text = NULL;
 
-        text_steps = display.text_width + SPARKLE_TEXT_EXTRA_STEPS;
+        // The text wraps around, so it goes past again if there are more steps than its width.
+        text_steps = display.text_width + (pending_repeat ? SPARKLE_TEXT_EXTRA_STEPS : 0);
         text_delay_ms = SPARKLE_TEXT_RATE_MS;
     }
 
@@ -342,13 +344,15 @@ bool sparkle_stop(void) {
 }
 
 
-// Scroll a message past.  If we're not sparkling, it waits until we are.
-void sparkle_scroll_string(const char* string) {
+// Scroll a message past, either once or for long enough to read it again.  If we're not sparkling,
+// it waits until we are.  Begin the message with spaces so that it enters from the edge.
+void sparkle_scroll_string(const char* string, bool repeat) {
     char* copy = strdup(string);
 
     xSemaphoreTake(sparkle_lock, portMAX_DELAY);
     free(pending_text);
     pending_text = copy;
+    pending_repeat = repeat;
     xSemaphoreGive(sparkle_lock);
 }
 
