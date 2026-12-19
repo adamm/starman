@@ -256,6 +256,9 @@ void game_smb_start(void) {
         }
     }
 
+    // The player's fate is settled, so the rest of the music always plays to the end.
+    music_callback(NULL);
+
     music_settempo(100);
 
     if (player_dies) {
@@ -434,6 +437,9 @@ void game_loz_start(void) {
             break;
         }
     }
+
+    // The player's fate is settled, so the rest of the music always plays to the end.
+    music_callback(NULL);
 
     if (player_dies) {
         const theme_t* death = themes_load_stage("Zelda", STAGE_death);
