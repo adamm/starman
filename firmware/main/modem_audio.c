@@ -41,6 +41,8 @@
 #define PULSE_TAPS       12 // Symbols that overlap at any moment
 #define PULSE_ROLLOFF    0.15f
 
+#define MAX_STEPS    100   // In the longest call
+
 #define SINE_STEPS   1024  // Must be a power of 2
 
 #define DTMF_ON_MS   95
@@ -59,6 +61,7 @@
 #define LEVEL_DIAL_TONE 0.80f // Of their harmonics
 #define LEVEL_RING      0.80f
 #define LEVEL_DTMF      0.42f // Each of two tones
+#define LEVEL_BUSY      0.45f
 #define LEVEL_ANSWER    0.50f
 #define LEVEL_NEAR      0.42f
 #define LEVEL_FAR       0.27f
@@ -72,6 +75,7 @@ typedef enum {
     DIAL_TONE,
     DIGIT,
     RING,
+    BUSY,
     // These are from either modem.  A, B, C, and D are symbols, each a quarter turn from the last.
     ANSWER,
     AA,
@@ -111,20 +115,40 @@ typedef struct {
     { MODEM_DIALING, DIGIT, QUIET, DTMF_ON_MS, number }, \
     { MODEM_DIALING, QUIET, QUIET, DTMF_OFF_MS }
 
-// Until the other modem answers, every call is the same.  782-7626 spells STARMAN.
-#define PLACE_CALL \
-    { MODEM_OFF_HOOK,    QUIET,   QUIET,      250 }, \
-    { MODEM_DIAL_TONE,   QUIET,   DIAL_TONE, 1500 }, \
-    { MODEM_DIALING,     QUIET,   QUIET,       60 }, \
-    DIAL('7'), DIAL('8'), DIAL('2'), DIAL('7'), DIAL('6'), DIAL('2'), DIAL('6'), \
-    { MODEM_WAITING,     QUIET,   QUIET,      950 }, \
-    { MODEM_RINGING,     QUIET,   RING,      2000 }, \
-    { MODEM_WAITING,     QUIET,   QUIET,      700 }, \
-    { MODEM_WAITING,     QUIET,   QUIET,      600, .click = true }
+// Each call is assembled from these: dialing, and then either a busy signal, or some rings and an
+// answer.  782-7626 spells STARMAN.
+static const step_t dialing_steps[] = {
+    { MODEM_OFF_HOOK,    QUIET,   QUIET,      250 },
+    { MODEM_DIAL_TONE,   QUIET,   DIAL_TONE, 1500 },
+    { MODEM_DIALING,     QUIET,   QUIET,       60 },
+    DIAL('7'), DIAL('8'), DIAL('2'), DIAL('7'), DIAL('6'), DIAL('2'), DIAL('6'),
+    { MODEM_WAITING,     QUIET,   QUIET,      950 },
+};
+
+static const step_t busy_steps[] = {
+    { MODEM_BUSY,        QUIET,   BUSY,       500 },
+    { MODEM_WAITING,     QUIET,   QUIET,      500 },
+    { MODEM_BUSY,        QUIET,   BUSY,       500 },
+    { MODEM_WAITING,     QUIET,   QUIET,      500 },
+    { MODEM_BUSY,        QUIET,   BUSY,       500 },
+    { MODEM_WAITING,     QUIET,   QUIET,      500 },
+};
+
+static const step_t ring_steps[] = {
+    { MODEM_RINGING,     QUIET,   RING,      2000 },
+};
+
+// This is really 4 seconds, but that's a long time to watch a dark star.
+static const step_t ring_gap_steps[] = {
+    { MODEM_WAITING,     QUIET,   QUIET,     2000 },
+};
+
+static const step_t answer_steps[] = {
+    { MODEM_WAITING,     QUIET,   QUIET,      700 },
+    { MODEM_WAITING,     QUIET,   QUIET,      600, .click = true },
+};
 
 static const step_t v32bis_steps[] = {
-    PLACE_CALL,
-
     // We begin to reply while the other modem is still sending its answer tone.
     { MODEM_ANSWER_TONE, QUIET,   ANSWER,    1900 },
     { MODEM_ANSWER_TONE, AA,      ANSWER,    1000 },
@@ -158,8 +182,6 @@ static const step_t v32bis_steps[] = {
 };
 
 static const step_t v34_steps[] = {
-    PLACE_CALL,
-
     { MODEM_ANSWER_TONE, QUIET,   ANSWER_AM_TONE, 2000 },
 
     // Each repeats its list until it has heard the other's twice.
@@ -209,7 +231,7 @@ static const step_t v34_steps[] = {
 };
 
 typedef struct {
-    const step_t* steps;
+    const step_t* steps; // Once the other modem answers
     uint8_t total_steps;
     uint16_t carrier_hz;
     uint8_t pulse_phases; // There are this many samples...
@@ -246,6 +268,8 @@ typedef struct {
     float pulse[PULSE_MAX_PHASES][PULSE_TAPS];
     float probe[PROBE_STEPS];
     const standard_t* standard;
+    step_t steps[MAX_STEPS];
+    uint8_t total_steps;
     modem_t near;
     modem_t far;
     uint32_t tones[2];   // Phase
@@ -412,6 +436,9 @@ static float network_sample(uint8_t sound, char digit) {
         case RING:
             low = 440, high = 480, level = LEVEL_RING;
             break;
+        case BUSY:
+            low = 480, high = 620, level = LEVEL_BUSY;
+            break;
         case DIGIT: {
             uint8_t key = digit == '0' ? 10 : digit - '1';
             low = rows[key / 3], high = columns[key % 3], level = LEVEL_DTMF;
@@ -424,6 +451,9 @@ static float network_sample(uint8_t sound, char digit) {
     float value = tone(&call->tones[0], low) + tone(&call->tones[1], high);
     if (sound == DIGIT)
         return value * level * envelope(4);
+    // The speaker can play this one, if only just.  Its harmonics would growl like a klaxon.
+    if (sound == BUSY)
+        return value * level * envelope(10);
     return harmonics(value / 2.0f) * level * envelope(20);
 }
 
@@ -530,7 +560,7 @@ static float end_sample(modem_t* modem, const step_t* step, bool new_symbol) {
 
 static int16_t next_sample(void) {
     const standard_t* standard = call->standard;
-    const step_t* step = &standard->steps[call->step];
+    const step_t* step = &call->steps[call->step];
 
     if (call->sample == call->step_start && step->click)
         call->click = LEVEL_CLICK;
@@ -552,8 +582,8 @@ static int16_t next_sample(void) {
     if (call->sample >= call->step_end) {
         call->step++;
         call->step_start = call->step_end;
-        if (call->step < standard->total_steps)
-            call->step_end += samples_from_ms(standard->steps[call->step].ms);
+        if (call->step < call->total_steps)
+            call->step_end += samples_from_ms(call->steps[call->step].ms);
     }
 
     value = value > 1.0f ? 1.0f : (value < -1.0f ? -1.0f : value);
@@ -580,13 +610,37 @@ static void probe_init(void) {
 }
 
 
-// Returns false if there isn't enough memory
-bool modem_audio_begin(modem_standard_t standard) {
+static void add_steps(const step_t* steps, uint8_t total) {
+    for (uint8_t i = 0; i < total && call->total_steps < MAX_STEPS; i++) {
+        call->steps[call->total_steps++] = steps[i];
+    }
+}
+
+#define ADD_STEPS(steps) add_steps(steps, sizeof(steps) / sizeof(steps[0]))
+
+
+// The other modem answers after this many rings, unless it's MODEM_LINE_BUSY.  Returns false if
+// there isn't enough memory.
+bool modem_audio_begin(modem_standard_t standard, uint8_t rings) {
     modem_audio_end();
     call = calloc(1, sizeof(call_t));
     if (call == NULL)
         return false;
     call->standard = &standards[standard];
+
+    ADD_STEPS(dialing_steps);
+    if (rings == MODEM_LINE_BUSY) {
+        ADD_STEPS(busy_steps);
+    }
+    else {
+        for (uint8_t i = 0; i < rings; i++) {
+            if (i > 0)
+                ADD_STEPS(ring_gap_steps);
+            ADD_STEPS(ring_steps);
+        }
+        ADD_STEPS(answer_steps);
+        add_steps(call->standard->steps, call->standard->total_steps);
+    }
 
     for (uint16_t i = 0; i < SINE_STEPS; i++) {
         call->sine[i] = sinf(2.0f * PI * i / SINE_STEPS);
@@ -608,7 +662,7 @@ bool modem_audio_begin(modem_standard_t standard) {
     call->near.tap = 18;
     call->far.scrambler = 0x155555;
     call->far.tap = 5;
-    call->step_end = samples_from_ms(call->standard->steps[0].ms);
+    call->step_end = samples_from_ms(call->steps[0].ms);
     return true;
 }
 
@@ -617,7 +671,7 @@ bool modem_audio_begin(modem_standard_t standard) {
 size_t modem_audio_render(int16_t* samples, size_t total) {
     size_t count = 0;
 
-    while (count < total && call->step < call->standard->total_steps) {
+    while (count < total && call->step < call->total_steps) {
         samples[count++] = next_sample();
     }
     return count;
@@ -630,21 +684,22 @@ void modem_audio_end(void) {
 }
 
 
-uint32_t modem_audio_length_ms(modem_standard_t standard) {
+// Of the current call
+uint32_t modem_audio_length_ms(void) {
     uint32_t ms = 0;
 
-    for (uint8_t i = 0; i < standards[standard].total_steps; i++) {
-        ms += standards[standard].steps[i].ms;
+    for (uint8_t i = 0; i < call->total_steps; i++) {
+        ms += call->steps[i].ms;
     }
     return ms;
 }
 
 
-modem_moment_t modem_audio_moment(modem_standard_t standard, uint32_t ms) {
-    const step_t* steps = standards[standard].steps;
+modem_moment_t modem_audio_moment(uint32_t ms) {
+    const step_t* steps = call->steps;
     uint32_t start = 0, scene_start = 0;
 
-    for (uint8_t i = 0; i < standards[standard].total_steps; i++) {
+    for (uint8_t i = 0; i < call->total_steps; i++) {
         const step_t* step = &steps[i];
         if (i == 0 || steps[i - 1].scene != step->scene)
             scene_start = start;

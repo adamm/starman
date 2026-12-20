@@ -27,6 +27,7 @@
 #include "modem_audio.h"
 #include "modem_lights.h"
 #include "music.h"
+#include "random.h"
 #include "sparkle.h"
 
 #include "modem.h"
@@ -40,7 +41,9 @@
 static const char *TAG = "starman-modem";
 
 #define MODEM_STANDARD     MODEM_V34
-#define MODEM_MESSAGE      "    CONNECT 28800"
+#define MODEM_CONNECTED    "    CONNECT 28800"
+#define MODEM_BUSY_PERCENT 25
+#define MODEM_BUSY_MESSAGE "    BUSY"
 
 #define MODEM_BLOCK        256  // Samples to calculate at a time
 #define MODEM_BUFFERS      6
@@ -111,7 +114,7 @@ static void speaker_close(i2s_chan_handle_t speaker) {
 
 
 static esp_err_t play_call(i2s_chan_handle_t speaker) {
-    const uint32_t length_ms = modem_audio_length_ms(MODEM_STANDARD);
+    const uint32_t length_ms = modem_audio_length_ms();
     int16_t samples[MODEM_BLOCK];
 
     // The output jumps to its midpoint once it's enabled.  Let it settle before it can be heard.
@@ -129,7 +132,7 @@ static esp_err_t play_call(i2s_chan_handle_t speaker) {
             return ESP_OK;
 
         if (block % MODEM_DRAW_BLOCKS == 0) {
-            modem_lights_draw(modem_audio_moment(MODEM_STANDARD, heard_ms), heard_ms, frame);
+            modem_lights_draw(modem_audio_moment(heard_ms), heard_ms, frame);
             display_update_leds(&display);
         }
 
@@ -144,29 +147,34 @@ static esp_err_t play_call(i2s_chan_handle_t speaker) {
 // Returns once the call is over
 void modem_start(void) {
     i2s_chan_handle_t speaker = NULL;
-    bool connected = false;
+    bool finished = false;
 
     // If the display is already in use, then ignore this, as a game is already playing, etc.
     if (!sparkle_stop())
         return;
 
-    ESP_LOGI(TAG, "Dialing");
+    // The line is sometimes busy.  Otherwise, it's answered after two or three rings.
+    uint8_t rings = random_bool_under_percent(50) ? 3 : 2;
+    if (random_bool_under_percent(MODEM_BUSY_PERCENT))
+        rings = MODEM_LINE_BUSY;
+
+    ESP_LOGI(TAG, "Dialing (%d rings; 0 is busy)", rings);
     modem_lights_begin();
     memset(frame, 0, sizeof(frame));
     display_reset(&display);
     display.background16 = frame;
     display_update_leds(&display);
 
-    if (!modem_audio_begin(MODEM_STANDARD))
+    if (!modem_audio_begin(MODEM_STANDARD, rings))
         ESP_LOGE(TAG, "Not enough memory");
     else if (speaker_open(&speaker) == ESP_OK)
-        connected = play_call(speaker) == ESP_OK;
+        finished = play_call(speaker) == ESP_OK;
 
     music_amp_mute();
     speaker_close(speaker);
     modem_audio_end();
 
-    if (connected)
-        sparkle_scroll_string(MODEM_MESSAGE, false);
+    if (finished)
+        sparkle_scroll_string(rings == MODEM_LINE_BUSY ? MODEM_BUSY_MESSAGE : MODEM_CONNECTED, false);
     sparkle_start();
 }

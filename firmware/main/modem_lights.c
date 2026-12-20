@@ -47,7 +47,7 @@ typedef struct {
 
 static press_t presses[MAX_PRESSES]; // Most recent first
 static uint8_t total_presses;
-static uint32_t rung_ms; // How long it has rung for
+static uint32_t rung_ms; // How long the latest ring or busy signal has lasted
 
 
 void modem_lights_begin(void) {
@@ -127,9 +127,10 @@ static float keypad_level(const modem_moment_t* moment, uint32_t ms, uint8_t x, 
 }
 
 
-// RINGING: Star-shaped rings that tremble like a bell, then fade once it stops
+// RINGING: Star-shaped rings that tremble like a bell, then fade once it stops.  A busy signal is the
+// same, but shorter.
 static float ringing_level(const modem_moment_t* moment, uint8_t x, uint8_t y) {
-    const bool ringing = moment->scene == MODEM_RINGING;
+    const bool ringing = moment->scene == MODEM_RINGING || moment->scene == MODEM_BUSY;
     float time = (ringing ? moment->scene_ms : rung_ms + moment->scene_ms) / 1000.0f;
     float fade = ringing ? 1.0f : expf(-(float)moment->scene_ms / 220.0f);
     float outline = anim_star_outline(x - ANIM_STAR_CENTRE_X, y - ANIM_STAR_CENTRE_Y);
@@ -194,7 +195,8 @@ static float handshake_level(const modem_moment_t* moment, uint32_t ms, uint8_t 
 // Draw one frame, as 16-bit PWM.  Call this in order, as it remembers which keys were pressed.
 void modem_lights_draw(modem_moment_t moment, uint32_t ms, uint16_t frame[][DISPLAY_LIGHTS_WIDTH]) {
     add_press(&moment, ms);
-    if (moment.scene == MODEM_RINGING)
+    const bool ringing = moment.scene == MODEM_RINGING || moment.scene == MODEM_BUSY;
+    if (ringing)
         rung_ms = moment.scene_ms;
 
     for (uint8_t y = 0; y < DISPLAY_LIGHTS_HEIGHT; y++) {
@@ -203,7 +205,7 @@ void modem_lights_draw(modem_moment_t moment, uint32_t ms, uint16_t frame[][DISP
                 continue;
 
             float level;
-            if (moment.scene == MODEM_RINGING || (moment.scene == MODEM_WAITING && rung_ms > 0))
+            if (ringing || (moment.scene == MODEM_WAITING && rung_ms > 0))
                 level = ringing_level(&moment, x, y);
             else if (moment.scene <= MODEM_WAITING)
                 level = keypad_level(&moment, ms, x, y);
