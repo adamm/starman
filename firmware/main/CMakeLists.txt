@@ -29,6 +29,7 @@ idf_component_register(SRCS
                     "assets/about.html"
                     "assets/index.html"
                     "assets/favicon.png"
+                    "assets/hello.raw"
                     "assets/style.css"
                     "assets/starman.js"
                     INCLUDE_DIRS ".")

@@ -41,9 +41,10 @@
 static const char *TAG = "starman-modem";
 
 #define MODEM_STANDARD     MODEM_V34
-#define MODEM_CONNECTED    "    CONNECT 28800"
-#define MODEM_BUSY_PERCENT 25
-#define MODEM_BUSY_MESSAGE "    BUSY"
+
+// How likely it is that each of these happens instead of connecting
+#define MODEM_BUSY_PERCENT         25
+#define MODEM_WRONG_NUMBER_PERCENT 25
 
 #define MODEM_BLOCK        256  // Samples to calculate at a time
 #define MODEM_BUFFERS      6
@@ -51,6 +52,17 @@ static const char *TAG = "starman-modem";
 #define MODEM_TIMEOUT_MS   1000
 #define MODEM_LATENCY      (MODEM_BUFFERS * MODEM_BUFFER_SIZE) // Samples waiting to be heard
 #define MODEM_DRAW_BLOCKS  2    // Blocks of sound for each frame (32 ms)
+
+// What a modem would report
+static const char* messages[] = {
+    [MODEM_CONNECTS]     = "    CONNECT 28800",
+    [MODEM_LINE_BUSY]    = "    BUSY",
+    [MODEM_WRONG_NUMBER] = "    NO CARRIER",
+};
+
+// Someone who wasn't expecting a modem.  See make-voice.sh.
+extern const uint8_t hello_raw_start[] asm("_binary_hello_raw_start");
+extern const uint8_t hello_raw_end[] asm("_binary_hello_raw_end");
 
 static display_t display;
 static uint16_t frame[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
@@ -144,6 +156,24 @@ static esp_err_t play_call(i2s_chan_handle_t speaker) {
 }
 
 
+static modem_plan_t choose_plan(void) {
+    modem_plan_t plan = {
+        .standard = MODEM_STANDARD,
+        .outcome = MODEM_CONNECTS,
+        .rings = random_bool_under_percent(50) ? 3 : 2,
+        .voice = hello_raw_start,
+        .voice_size = hello_raw_end - hello_raw_start,
+    };
+
+    uint32_t chance = random_value_within_int(100);
+    if (chance < MODEM_BUSY_PERCENT)
+        plan.outcome = MODEM_LINE_BUSY;
+    else if (chance < MODEM_BUSY_PERCENT + MODEM_WRONG_NUMBER_PERCENT)
+        plan.outcome = MODEM_WRONG_NUMBER;
+    return plan;
+}
+
+
 // Returns once the call is over
 void modem_start(void) {
     i2s_chan_handle_t speaker = NULL;
@@ -153,19 +183,15 @@ void modem_start(void) {
     if (!sparkle_stop())
         return;
 
-    // The line is sometimes busy.  Otherwise, it's answered after two or three rings.
-    uint8_t rings = random_bool_under_percent(50) ? 3 : 2;
-    if (random_bool_under_percent(MODEM_BUSY_PERCENT))
-        rings = MODEM_LINE_BUSY;
-
-    ESP_LOGI(TAG, "Dialing (%d rings; 0 is busy)", rings);
+    modem_plan_t plan = choose_plan();
+    ESP_LOGI(TAG, "Dialing; the result will be:%s", messages[plan.outcome]);
     modem_lights_begin();
     memset(frame, 0, sizeof(frame));
     display_reset(&display);
     display.background16 = frame;
     display_update_leds(&display);
 
-    if (!modem_audio_begin(MODEM_STANDARD, rings))
+    if (!modem_audio_begin(&plan))
         ESP_LOGE(TAG, "Not enough memory");
     else if (speaker_open(&speaker) == ESP_OK)
         finished = play_call(speaker) == ESP_OK;
@@ -175,6 +201,6 @@ void modem_start(void) {
     modem_audio_end();
 
     if (finished)
-        sparkle_scroll_string(rings == MODEM_LINE_BUSY ? MODEM_BUSY_MESSAGE : MODEM_CONNECTED, false);
+        sparkle_scroll_string(messages[plan.outcome], false);
     sparkle_start();
 }

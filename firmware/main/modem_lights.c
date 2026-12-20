@@ -24,7 +24,7 @@
 #include "modem_lights.h"
 
 // What the star shows during a modem call: a keypad that dials, then rings, then the bits that the
-// modems send to each other.  Like the sound, this has no hardware, so it can run on a computer.
+// modems send to each other.  If a person answers instead, it shimmers as they speak.  Like the sound, this has no hardware, so it can run on a computer.
 
 #define PI 3.14159265f
 
@@ -48,11 +48,15 @@ typedef struct {
 static press_t presses[MAX_PRESSES]; // Most recent first
 static uint8_t total_presses;
 static uint32_t rung_ms; // How long the latest ring or busy signal has lasted
+static float voice_glow;  // Follows the loudness of the person
+static uint32_t last_ms;  // When the last frame was drawn
 
 
 void modem_lights_begin(void) {
     total_presses = 0;
     rung_ms = 0;
+    voice_glow = 0;
+    last_ms = 0;
 }
 
 
@@ -169,6 +173,26 @@ static float bits_level(const modem_moment_t* moment, uint32_t ms, uint8_t x, ui
 }
 
 
+// VOICE: The idle shimmer, lit only by the voice of the person who answered, so it's dark between
+// words.
+static float voice_level(uint32_t ms, uint8_t x, uint8_t y) {
+    if (voice_glow < 0.03f)
+        return 0;
+
+    float time = ms / 1000.0f;
+    float shimmer = anim_noise(x * 0.28f + time * 0.8f + 9.0f, y * 0.28f + 40.0f - time * 0.5f, time * 1.1f);
+    float outline = anim_star_outline(x - ANIM_STAR_CENTRE_X, y - ANIM_STAR_CENTRE_Y);
+    return voice_glow * (0.22f + 1.05f * shimmer) * (1.1f - 0.35f * outline);
+}
+
+
+// Brighten at once with the voice, and fade over about 1/8 second
+static void voice_advance(const modem_moment_t* moment, uint32_t ms) {
+    float level = anim_clamp(sqrtf(moment->voice / 0.3f) - 0.12f);
+    voice_glow = fmaxf(level, voice_glow * expf(-(float)(ms - last_ms) / 130.0f));
+}
+
+
 static float handshake_level(const modem_moment_t* moment, uint32_t ms, uint8_t x, uint8_t y) {
     switch (moment->scene) {
         case MODEM_ANSWER_TONE: {
@@ -187,6 +211,7 @@ static float handshake_level(const modem_moment_t* moment, uint32_t ms, uint8_t 
         case MODEM_RANGING:     return bits_level(moment, ms, x, y, 14);
         case MODEM_TRAINING:    return bits_level(moment, ms, x, y, 17);
         case MODEM_DATA:        return bits_level(moment, ms, x, y, 24);
+        case MODEM_PERSON:      return voice_level(ms, x, y);
         default:                return 0;
     }
 }
@@ -196,6 +221,8 @@ static float handshake_level(const modem_moment_t* moment, uint32_t ms, uint8_t 
 void modem_lights_draw(modem_moment_t moment, uint32_t ms, uint16_t frame[][DISPLAY_LIGHTS_WIDTH]) {
     add_press(&moment, ms);
     const bool ringing = moment.scene == MODEM_RINGING || moment.scene == MODEM_BUSY;
+    voice_advance(&moment, ms);
+    last_ms = ms;
     if (ringing)
         rung_ms = moment.scene_ms;
 

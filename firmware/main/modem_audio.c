@@ -62,6 +62,7 @@
 #define LEVEL_RING      0.80f
 #define LEVEL_DTMF      0.42f // Each of two tones
 #define LEVEL_BUSY      0.45f
+#define LEVEL_VOICE     0.95f // Of the recording, which should already be as loud as possible
 #define LEVEL_ANSWER    0.50f
 #define LEVEL_NEAR      0.42f
 #define LEVEL_FAR       0.27f
@@ -76,6 +77,7 @@ typedef enum {
     DIGIT,
     RING,
     BUSY,
+    VOICE,
     // These are from either modem.  A, B, C, and D are symbols, each a quarter turn from the last.
     ANSWER,
     AA,
@@ -116,7 +118,7 @@ typedef struct {
     { MODEM_DIALING, QUIET, QUIET, DTMF_OFF_MS }
 
 // Each call is assembled from these: dialing, and then either a busy signal, or some rings and an
-// answer.  782-7626 spells STARMAN.
+// answer from a modem or a person.  782-7626 spells STARMAN.
 static const step_t dialing_steps[] = {
     { MODEM_OFF_HOOK,    QUIET,   QUIET,      250 },
     { MODEM_DIAL_TONE,   QUIET,   DIAL_TONE, 1500 },
@@ -146,6 +148,16 @@ static const step_t ring_gap_steps[] = {
 static const step_t answer_steps[] = {
     { MODEM_WAITING,     QUIET,   QUIET,      700 },
     { MODEM_WAITING,     QUIET,   QUIET,      600, .click = true },
+};
+
+static const step_t pick_up_steps[] = {
+    { MODEM_WAITING,     QUIET,   QUIET,      700 },
+    { MODEM_PERSON,      QUIET,   QUIET,      500, .click = true },
+};
+
+static const step_t hang_up_steps[] = {
+    { MODEM_PERSON,      QUIET,   QUIET,      400 },
+    { MODEM_PERSON,      QUIET,   QUIET,      600, .click = true },
 };
 
 static const step_t v32bis_steps[] = {
@@ -270,6 +282,9 @@ typedef struct {
     const standard_t* standard;
     step_t steps[MAX_STEPS];
     uint8_t total_steps;
+    const uint8_t* voice;
+    size_t voice_size;
+    uint32_t voice_start_ms;
     modem_t near;
     modem_t far;
     uint32_t tones[2];   // Phase
@@ -424,6 +439,38 @@ static float harmonics(float value) {
 }
 
 
+// At this many samples into the recording, or 0 outside it
+static float voice_at(int32_t sample) {
+    size_t i = (size_t)sample * 2;
+    if (sample < 0 || i + 1 >= call->voice_size)
+        return 0;
+    // It may not be aligned to 16 bits.
+    int16_t value = (int16_t)(call->voice[i] | call->voice[i + 1] << 8);
+    return value / 32768.0f * LEVEL_VOICE;
+}
+
+
+static float voice_sample(void) {
+    return voice_at(call->sample - call->step_start);
+}
+
+
+// How loud the voice is over the 32 ms that end at this time in the call
+static float voice_loudness(uint32_t ms) {
+    const int32_t window = samples_from_ms(32);
+    int32_t end = samples_from_ms(ms) - samples_from_ms(call->voice_start_ms);
+    float sum = 0;
+
+    if (call->voice == NULL || end <= 0 || end - window >= (int32_t)(call->voice_size / 2))
+        return 0;
+    for (int32_t i = end - window; i < end; i++) {
+        float value = voice_at(i);
+        sum += value * value;
+    }
+    return sqrtf(sum / window);
+}
+
+
 static float network_sample(uint8_t sound, char digit) {
     static const uint16_t rows[] = { 697, 770, 852, 941 };
     static const uint16_t columns[] = { 1209, 1336, 1477 };
@@ -439,6 +486,8 @@ static float network_sample(uint8_t sound, char digit) {
         case BUSY:
             low = 480, high = 620, level = LEVEL_BUSY;
             break;
+        case VOICE:
+            return voice_sample();
         case DIGIT: {
             uint8_t key = digit == '0' ? 10 : digit - '1';
             low = rows[key / 3], high = columns[key % 3], level = LEVEL_DTMF;
@@ -619,27 +668,47 @@ static void add_steps(const step_t* steps, uint8_t total) {
 #define ADD_STEPS(steps) add_steps(steps, sizeof(steps) / sizeof(steps[0]))
 
 
-// The other modem answers after this many rings, unless it's MODEM_LINE_BUSY.  Returns false if
-// there isn't enough memory.
-bool modem_audio_begin(modem_standard_t standard, uint8_t rings) {
+static void add_voice(const modem_plan_t* plan) {
+    const step_t step = {
+        .scene = MODEM_PERSON,
+        .near = QUIET,
+        .far = VOICE,
+        .ms = plan->voice_size / sizeof(int16_t) / (MODEM_AUDIO_RATE / 1000),
+    };
+    call->voice = plan->voice;
+    call->voice_size = plan->voice_size;
+    call->voice_start_ms = modem_audio_length_ms();
+    add_steps(&step, 1);
+}
+
+
+// Returns false if there isn't enough memory
+bool modem_audio_begin(const modem_plan_t* plan) {
     modem_audio_end();
     call = calloc(1, sizeof(call_t));
     if (call == NULL)
         return false;
-    call->standard = &standards[standard];
+    call->standard = &standards[plan->standard];
 
     ADD_STEPS(dialing_steps);
-    if (rings == MODEM_LINE_BUSY) {
+    if (plan->outcome == MODEM_LINE_BUSY) {
         ADD_STEPS(busy_steps);
     }
     else {
-        for (uint8_t i = 0; i < rings; i++) {
+        for (uint8_t i = 0; i < plan->rings; i++) {
             if (i > 0)
                 ADD_STEPS(ring_gap_steps);
             ADD_STEPS(ring_steps);
         }
+    }
+    if (plan->outcome == MODEM_CONNECTS) {
         ADD_STEPS(answer_steps);
         add_steps(call->standard->steps, call->standard->total_steps);
+    }
+    else if (plan->outcome == MODEM_WRONG_NUMBER) {
+        ADD_STEPS(pick_up_steps);
+        add_voice(plan);
+        ADD_STEPS(hang_up_steps);
     }
 
     for (uint16_t i = 0; i < SINE_STEPS; i++) {
@@ -652,7 +721,7 @@ bool modem_audio_begin(modem_standard_t standard, uint8_t rings) {
         }
     }
 
-    if (standard == MODEM_V34)
+    if (plan->standard == MODEM_V34)
         probe_init();
 
     call->noise = 1;
@@ -711,6 +780,7 @@ modem_moment_t modem_audio_moment(uint32_t ms) {
                 .digit = step->digit,
                 .near = step->near != QUIET,
                 .far = step->far != QUIET,
+                .voice = voice_loudness(ms),
             };
         }
         start += step->ms;
