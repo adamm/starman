@@ -188,8 +188,8 @@ static void sparkle_advance(sparkle_t* sparkle, float ms) {
 }
 
 
-// Return the linear brightness (0 to 1) that a sparkle contributes to an LED, which is
-// relative to the distance from the centre of the sparkle.
+// Return the brightness of a sparkle at an LED as it's perceived (0 to 1), which is relative
+// to the distance from the centre of the sparkle.
 static float sparkle_level(const sparkle_t* sparkle, uint8_t x, uint8_t y) {
     int8_t sx = x - sparkle->x + SPARKLE_BALL_CENTRE;
     int8_t sy = y - sparkle->y + SPARKLE_BALL_CENTRE;
@@ -214,6 +214,8 @@ static void sparkle_draw_frame(void) {
             }
 
             // Combine so that the sparkle brightens the shimmer but never exceeds the maximum.
+            // Light adds up linearly, so this is done after correcting for how it's perceived.
+            sparkle = powf(sparkle, ANIM_GAMMA);
             float background = powf(shimmer_level(x, y), ANIM_GAMMA);
             frame[y][x] = (1.0f - (1.0f - background) * (1.0f - sparkle)) * UINT16_MAX;
         }
