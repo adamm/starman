@@ -55,10 +55,12 @@ static sparkle_t sparkles[SPARKLE_MAX_LEDS];
 static shimmer_t shimmer;
 static uint16_t frame[DISPLAY_LIGHTS_HEIGHT][DISPLAY_LIGHTS_WIDTH];
 static display_t display;
-static char* pending_text = NULL; // Waiting to be scrolled
-static bool pending_repeat;       // Whether to scroll it more than once
-static uint32_t text_steps;       // Remaining until the text has gone past
-static float text_delay_ms;       // Time until the next step
+static char* pending_text = NULL;   // Waiting to be scrolled
+static bool pending_repeat;         // Whether to scroll it more than once
+static char* scrolling_text = NULL; // Being scrolled now
+static bool scrolling_repeat;
+static uint32_t text_steps;         // Remaining until the text has gone past
+static float text_delay_ms;         // Time until the next step
 static bool running = false;
 
 // Guards everything above
@@ -66,7 +68,7 @@ static SemaphoreHandle_t sparkle_lock = NULL;
 static TaskHandle_t sparkle_task = NULL;
 
 #define SPARKLE_TEXT_RATE_MS     70 // Time between each step of scrolling text
-#define SPARKLE_TEXT_EXTRA_STEPS 100
+#define SPARKLE_TEXT_EXTRA_STEPS 100 // Repeated text goes past again for at least this long
 
 #define SPARKLE_BALL_SIZE   9
 #define SPARKLE_BALL_CENTRE 4
@@ -226,12 +228,18 @@ static void sparkle_draw_frame(void) {
 // Scroll the text along, clearing it once it's gone past.  Beginning new text replaces the old.
 static void text_advance(float ms) {
     if (pending_text != NULL) {
-        text_write_string(&display, pending_text);
-        free(pending_text);
+        free(scrolling_text);
+        scrolling_text = pending_text;
+        scrolling_repeat = pending_repeat;
         pending_text = NULL;
+        text_write_string(&display, scrolling_text);
 
         // The text wraps around, so it goes past again if there are more steps than its width.
-        text_steps = display.text_width + (pending_repeat ? SPARKLE_TEXT_EXTRA_STEPS : 0);
+        // Only stop after a whole number of passes, so that it doesn't vanish partway through.
+        uint32_t passes = 1;
+        if (scrolling_repeat)
+            passes += (SPARKLE_TEXT_EXTRA_STEPS + display.text_width - 1) / display.text_width;
+        text_steps = display.text_width * passes;
         text_delay_ms = SPARKLE_TEXT_RATE_MS;
     }
 
@@ -243,6 +251,8 @@ static void text_advance(float ms) {
         text_delay_ms += SPARKLE_TEXT_RATE_MS;
         if (text_steps-- == 0) {
             text_clear_string(&display);
+            free(scrolling_text);
+            scrolling_text = NULL;
             return;
         }
         text_scroll(&display);
@@ -308,6 +318,17 @@ void sparkle_start(void) {
     if (!running) {
         ESP_LOGI(TAG, "Start sparkling");
 
+        // If repeated text was interrupted (by a game, etc.) then begin it again, unless there's
+        // something newer.  It's not worth returning to text that's only scrolled once.
+        if (scrolling_text != NULL && scrolling_repeat && pending_text == NULL) {
+            pending_text = scrolling_text;
+            pending_repeat = true;
+        }
+        else {
+            free(scrolling_text);
+        }
+        scrolling_text = NULL;
+
         display_reset(&display);
         display.background16 = frame;
 
@@ -347,7 +368,8 @@ bool sparkle_stop(void) {
 
 
 // Scroll a message past, either once or for long enough to read it again.  If we're not sparkling,
-// it waits until we are.  Begin the message with spaces so that it enters from the edge.
+// it waits until we are.  A repeated message starts over if it's interrupted.  Begin the message
+// with spaces so that it enters from the edge.
 void sparkle_scroll_string(const char* string, bool repeat) {
     char* copy = strdup(string);
 

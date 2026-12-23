@@ -273,12 +273,14 @@ esp_err_t httpd_post_handler(httpd_req_t *req) {
     }
     else if (strcmp(req->uri, "/text") == 0) {
         uint16_t const text_maxlen = 255;
-        char* text_str = calloc(text_maxlen, sizeof(char));
+        uint8_t const text_indent = 4; // Spaces, so that it enters from the edge
+        char* text_str = calloc(text_indent + text_maxlen, sizeof(char));
         esp_err_t err;
 
         // Pushed text is only displayed during the sparkle routine, or once it next starts.
 
-        err = post_handler(req, text_str, text_maxlen);
+        memset(text_str, ' ', text_indent);
+        err = post_handler(req, text_str + text_indent, text_maxlen);
         ESP_LOGI(TAG, "Got value for /text: %s", text_str);
         if (err == ESP_OK) {
             sparkle_scroll_string(text_str, true);
